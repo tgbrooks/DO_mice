@@ -1,10 +1,11 @@
 """
 Paralog compensation: does a genetic effect on gene A's expression move its paralog B
-in the opposite direction? For ordered paralog pairs (A, B) on different autosomes, a
-model of B's unique reads with A's locus genotype as a predictor (scripts/
-run_paralog_model.py), compared with A's own genetic effects from the total-counts model
-of the buffering analysis. Matched random gene pairs ("null" pairs) are analysed the
-same way. See util/paralogs.py and ase_buffering/paralog_model.py.
+in the opposite direction? For paralog pairs on different autosomes, each gene's unique
+reads are modelled on its own locus and the other gene's locus (scripts/
+run_paralog_model.py); for each direction A -> B, the effect of A's locus on B is
+compared with A's locus' effect on A (both from unique reads). Matched random gene
+pairs ("null" pairs) are analysed the same way. See util/paralogs.py and
+ase_buffering/paralog_model.py.
 
 Run with:  snakemake paralogs
 """
@@ -32,7 +33,7 @@ rule download_compara_paralogs:
 
 
 checkpoint paralog_pairs:
-    """Ordered paralog pairs and matched null pairs for a tissue, split into chunks"""
+    """Paralog pairs and matched null pairs for a tissue, split into chunks"""
     input:
         paralogs = "gbrs_ref/v116/compara/mouse_paralogs.tsv.gz",
         gene_annot = "processed/gene_annot.txt",
@@ -60,7 +61,7 @@ def paralog_chunk_summaries(wildcards) -> list[str]:
 
 
 rule run_paralog_model:
-    """Fit the paralog model to each pair of a chunk; saves the samples"""
+    """Fit the paralog model to each pair of a chunk, each gene as the response; saves the samples"""
     input:
         chunk = paralog_chunk_file,
         class_counts = "processed/{tissue_real}/class_counts.parquet",
@@ -81,7 +82,7 @@ rule run_paralog_model:
 
 
 rule summarize_paralog_model:
-    """theta, A's own effects (total model) and the compensation slope per pair"""
+    """theta, A's own effects and the compensation slope, for both directions of each pair"""
     input:
         samples = "processed/{tissue_real}/paralogs/fits/{chunk}.nc",
         chunk = paralog_chunk_file,
@@ -109,10 +110,10 @@ rule collect_paralog_results:
         import json
         import polars as pl
         rows = [r for f in input.summaries for r in json.load(open(f))]
-        meta = pl.read_parquet(input.pairs).drop("pair_type", "gene_a", "gene_b")
+        meta = pl.read_parquet(input.pairs).drop("pair_type", "gene_1", "gene_2")
         (
             pl.DataFrame(rows, infer_schema_length=None)
-            .join(meta, "pair_id", how="left")
+            .join(meta, "fit_id", how="left")
             .write_parquet(output[0])
         )
 

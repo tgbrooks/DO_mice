@@ -1,7 +1,9 @@
 """
-Fit the paralog compensation model (ase_buffering/paralog_model.py) to each ordered
-pair of a chunk and save the posterior samples to one .nc file (util/netcdf.py), one
-group per pair_id. Pairs that fail get an error group instead.
+Fit the paralog compensation model (ase_buffering/paralog_model.py) to each pair of a
+chunk, once with each gene as the response (its unique reads ~ own locus + the other
+gene's locus), on the same mice. Saves the posterior samples to one .nc file
+(util/netcdf.py) with one group per fit, named {fit_id}__{response gene}; fits that
+fail get an error group instead.
 """
 
 import argparse
@@ -18,7 +20,7 @@ from ase_buffering.paralog_model import DEFAULTS, make_paralog_model
 
 parser = argparse.ArgumentParser("Fit the paralog compensation model to a chunk of pairs")
 parser.add_argument("--tissue")
-parser.add_argument("--chunk", help="chunk TSV: pair_id, pair_type, gene_a, gene_b")
+parser.add_argument("--chunk", help="chunk TSV: fit_id, pair_type, gene_1, gene_2")
 parser.add_argument("--class_counts", help="processed/{tissue}/class_counts.parquet")
 parser.add_argument("--outfile", help=".nc output file")
 parser.add_argument("--cores", type=int, default=4)
@@ -36,12 +38,12 @@ HAPLOTYPES = config["haplotypes"].split(",")
 HAP_TO_NUM = {h: i for i, h in enumerate(HAPLOTYPES)}
 
 chunk = pl.read_csv(args.chunk, separator="\t")
-genes = set(chunk["gene_a"]) | set(chunk["gene_b"])
+genes = set(chunk["gene_1"]) | set(chunk["gene_2"])
 
-# Response: per mouse, the reads unique to gene B (compatible with no other gene)
+# Response: per mouse, the reads unique to a gene (compatible with no other gene)
 class_counts = (
     pl.scan_parquet(args.class_counts)
-    .filter(pl.col("gene_id").is_in(list(set(chunk["gene_b"]))))
+    .filter(pl.col("gene_id").is_in(list(genes)))
     .select("gene_id", "mouse_ids", "unique_count")
     .collect()
 )
@@ -73,72 +75,91 @@ sample_info = (
 )
 
 
-def pair_data(gene_a: str, gene_b: str) -> pl.DataFrame:
-    """Mice with B's unique reads, confident genotypes at both loci, and covariates."""
-    if gene_b not in unique_reads:
-        raise ValueError(f"No class counts for {gene_b}")
-    geno = lambda gene, name: genotypes.filter(gene_id=gene).select(  # noqa: E731
-        "mouse_id", pl.col("genotype").alias(name)
-    )
+def pair_data(gene_1: str, gene_2: str) -> pl.DataFrame:
+    """Mice with both genes' unique reads, confident genotypes at both loci, covariates."""
+    for gene in (gene_1, gene_2):
+        if gene not in unique_reads:
+            raise ValueError(f"No class counts for {gene}")
+
+    def geno(gene, name):
+        return genotypes.filter(gene_id=gene).select("mouse_id", pl.col("genotype").alias(name))
+
     df = (
-        unique_reads[gene_b]
-        .join(geno(gene_b, "diplotype_b"), "mouse_id")
-        .join(geno(gene_a, "diplotype_a"), "mouse_id")
+        unique_reads[gene_1].rename({"y": "y_1"})
+        .join(unique_reads[gene_2].rename({"y": "y_2"}), "mouse_id")
+        .join(geno(gene_1, "diplotype_1"), "mouse_id")
+        .join(geno(gene_2, "diplotype_2"), "mouse_id")
         .join(sample_info, "mouse_id")
         .sort("mouse_id")
     )
     if df.height < MIN_MICE:
-        raise ValueError(f"Only {df.height} mice with data for {gene_a} -> {gene_b}")
+        raise ValueError(f"Only {df.height} mice with data for {gene_1}, {gene_2}")
     return df
 
 
-results = {}
-quiet = chunk.height > 1
-for pair in chunk.to_dicts():
-    pair_id = pair["pair_id"]
-    try:
-        start = time.time()
-        print(f"Modelling {pair_id}", flush=True)
-        df = pair_data(pair["gene_a"], pair["gene_b"])
+def fit(df: pl.DataFrame, own: str, other: str):
+    """Response = gene `own` (suffix 1 or 2), predictors its locus and `other`'s."""
 
-        def haps(col, k):
-            return np.array([HAP_TO_NUM[d[k]] for d in df[col]])
-
-        waves = sorted(df["wave"].unique())
-        with make_paralog_model(
-            y=df["y"].to_numpy(),
-            hap_b1=haps("diplotype_b", 0),
-            hap_b2=haps("diplotype_b", 1),
-            hap_a1=haps("diplotype_a", 0),
-            hap_a2=haps("diplotype_a", 1),
-            male=(df["sex"] == "M").cast(int).to_numpy(),
-            wave=np.array([waves.index(w) for w in df["wave"]]),
-            size_factor=df["size_factor"].to_numpy(),
-            haplotypes=HAPLOTYPES,
-            waves=waves,
-            mouse_ids=df["mouse_id"].to_list(),
-            config=CONFIG,
-        ):
-            idata = pm.sample(
-                args.draws,
-                cores=args.cores,
-                chains=args.chains,
-                random_seed=102,
-                nuts_sampler="nutpie",
-                quiet=quiet,
-                target_accept=CONFIG["target_accept"],
-            )
-        idata.posterior.attrs.update(
-            pair_id=pair_id,
-            pair_type=pair["pair_type"],
-            gene_a=pair["gene_a"],
-            gene_b=pair["gene_b"],
-            config=json.dumps(CONFIG),
-            runtime_s=time.time() - start,
+    def haps(k):
+        return np.array([HAP_TO_NUM[d[k]] for d in df[f"diplotype_{own}"]]), np.array(
+            [HAP_TO_NUM[d[k]] for d in df[f"diplotype_{other}"]]
         )
-        results[pair_id] = idata
+
+    (own1, other1), (own2, other2) = haps(0), haps(1)
+    waves = sorted(df["wave"].unique())
+    with make_paralog_model(
+        y=df[f"y_{own}"].to_numpy(),
+        hap_own1=own1,
+        hap_own2=own2,
+        hap_other1=other1,
+        hap_other2=other2,
+        male=(df["sex"] == "M").cast(int).to_numpy(),
+        wave=np.array([waves.index(w) for w in df["wave"]]),
+        size_factor=df["size_factor"].to_numpy(),
+        haplotypes=HAPLOTYPES,
+        waves=waves,
+        mouse_ids=df["mouse_id"].to_list(),
+        config=CONFIG,
+    ):
+        return pm.sample(
+            args.draws,
+            cores=args.cores,
+            chains=args.chains,
+            random_seed=102,
+            nuts_sampler="nutpie",
+            quiet=True,
+            target_accept=CONFIG["target_accept"],
+        )
+
+
+results = {}
+for pair in chunk.to_dicts():
+    fit_id = pair["fit_id"]
+    genes_of = {"1": pair["gene_1"], "2": pair["gene_2"]}
+    try:
+        df = pair_data(pair["gene_1"], pair["gene_2"])
     except Exception as e:
-        print(f"{pair_id}: {e}")
-        results[pair_id] = GeneError(e)
+        print(f"{fit_id}: {e}")
+        for gene in genes_of.values():
+            results[f"{fit_id}__{gene}"] = GeneError(e)
+        continue
+    for own, other in [("2", "1"), ("1", "2")]:
+        key = f"{fit_id}__{genes_of[own]}"
+        try:
+            start = time.time()
+            print(f"Modelling {genes_of[own]} ~ own locus + {genes_of[other]} locus ({fit_id})", flush=True)
+            idata = fit(df, own, other)
+            idata.posterior.attrs.update(
+                fit_id=fit_id,
+                pair_type=pair["pair_type"],
+                response_gene=genes_of[own],
+                other_gene=genes_of[other],
+                config=json.dumps(CONFIG),
+                runtime_s=time.time() - start,
+            )
+            results[key] = idata
+        except Exception as e:
+            print(f"{key}: {e}")
+            results[key] = GeneError(e)
 
 save_results(results, args.outfile)

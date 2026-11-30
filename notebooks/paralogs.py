@@ -46,14 +46,14 @@ def _(mo):
     mo.md(r"""
     # Paralog compensation
 
-    For ordered paralog pairs (A = locus gene, B = response gene) on different autosomes, a negative binomial model of B's **unique reads** (reads compatible with no other gene):
+    For paralog pairs on different autosomes, each gene's **unique reads** (reads compatible with no other gene) are modelled by a negative binomial regression on its own locus and on the other gene's locus. With B as the response:
 
     $$
     \log \mu_j = \text{intercept} + \log(\text{size factor}_j) + \text{sex} + \text{DO wave}
     + \log\left(e^{b_{h_1}} + e^{b_{h_2}}\right) + \tfrac{1}{2}\left(\theta_{a_1} + \theta_{a_2}\right)
     $$
 
-    with $h_1 h_2$ B's diplotype and $a_1 a_2$ A's. $b$ are B's own (cis) effects, a nuisance term; $\theta$ is the effect of **A's locus on B**. It is compared with A's genetic effects on A itself, $\beta_A$ (total-counts model), by $\theta = \kappa \beta_A$ (Deming-type regression). $\kappa$ is the elasticity of B with respect to A: $\kappa < 0$ means B goes down when A goes up (compensation), $\kappa = 0$ no relation.
+    with $h_1 h_2$ B's diplotype and $a_1 a_2$ A's. Each pair is fitted twice, once with each gene as the response, which gives both directions. For **A → B**: $\theta$ (from B's fit) is the effect of A's locus on B, and $\beta_A$ is A's locus' effect on A itself, the own-locus term $b$ of A's fit. Both come from unique reads, so reads A shares with B cannot make A's own effect mirror its effect on B. They are compared by $\theta = \kappa \beta_A$ (Deming-type regression): $\kappa$ is the elasticity of B with respect to A, $\kappa < 0$ means B goes down when A goes up (compensation), $\kappa = 0$ no relation.
 
     Null pairs are random gene pairs, matched in expression to A and B, on different autosomes and not paralogs, analysed in exactly the same way: their $\kappa$ distribution is what to compare the paralogs' against.
     """)
@@ -77,12 +77,12 @@ def _(TISSUE, pl):
 @app.cell
 def _(gene_annot, paralog_results_all, pl):
     _c = pl.col("compensation")
+    _fb = pl.col("fit_b").struct.field("diagnostics")  # B's fit: theta
+    _fa = pl.col("fit_a").struct.field("diagnostics")  # A's fit: beta_A
     paralog_results = (
-        paralog_results_all.filter(
-            pl.col("error") == "none", pl.col("compensation_error") == "none"
-        )
+        paralog_results_all.filter(pl.col("error") == "none")
         .select(
-            "pair_id", "pair_type", "gene_a", "gene_b", "identity", "family_size",
+            "pair_id", "fit_id", "pair_type", "gene_a", "gene_b", "identity", "family_size",
             "homology_type",
             kappa=_c.struct.field("kappa"),
             kappa_lo=_c.struct.field("kappa_lo"),
@@ -93,14 +93,18 @@ def _(gene_annot, paralog_results_all, pl):
             theta_p=pl.col("theta_test").struct.field("p"),
             beta_a_chi2=pl.col("beta_a_test").struct.field("chi2"),
             beta_a_p=pl.col("beta_a_test").struct.field("p"),
-            n_mice=pl.col("diagnostics").struct.field("n_mice"),
-            n_divergences=pl.col("diagnostics").struct.field("n_divergences"),
-            max_rhat_theta=pl.col("diagnostics").struct.field("theta").struct.field("max_rhat"),
+            n_mice=_fb.struct.field("n_mice"),
+            n_divergences_b=_fb.struct.field("n_divergences"),
+            max_rhat_theta=_fb.struct.field("theta").struct.field("max_rhat"),
+            n_divergences_a=_fa.struct.field("n_divergences"),
+            max_rhat_beta_a=_fa.struct.field("beta_cis").struct.field("max_rhat"),
         )
         .join(gene_annot.select(gene_a="gene_id", gene_name_a="gene_name", chrom_a="chrom"), "gene_a", how="left")
         .join(gene_annot.select(gene_b="gene_id", gene_name_b="gene_name", chrom_b="chrom"), "gene_b", how="left")
         .with_columns(
-            converged=(pl.col("n_divergences") <= 10) & (pl.col("max_rhat_theta") < 1.01),
+            # both fits of the direction: B's (theta) and A's (beta_A)
+            converged=(pl.col("n_divergences_b") <= 10) & (pl.col("max_rhat_theta") < 1.01)
+            & (pl.col("n_divergences_a") <= 10) & (pl.col("max_rhat_beta_a") < 1.01),
             # kappa is only informative when A's own genetic effects are clear
             informative=pl.col("beta_a_p") < 1e-6,
         )
@@ -112,16 +116,12 @@ def _(gene_annot, paralog_results_all, pl):
 @app.cell(hide_code=True)
 def _(TISSUE, mo, paralog_results_all, pathlib, pl):
     _report = pathlib.Path(f"processed/{TISSUE}/paralogs/pairs/report.txt")
-    _errors = paralog_results_all.filter(
-        (pl.col("error") != "none") | (pl.col("compensation_error").fill_null("none") != "none")
-    )
+    _errors = paralog_results_all.filter(pl.col("error") != "none")
     mo.vstack([
         mo.md("## Pair selection\nPairs left after each filter (`processed/{tissue}/paralogs/pairs/report.txt`):"),
         mo.md(f"```\n{_report.read_text() if _report.exists() else 'report.txt not found'}\n```"),
-        f"{_errors.height} of {paralog_results_all.height} pairs failed or have no compensation estimate:",
-        _errors.with_columns(
-            reason=pl.when(pl.col("error") != "none").then("error").otherwise("compensation_error").str.slice(0, 80)
-        ).group_by(pl.col("reason")).len().sort("len", descending=True),
+        f"{_errors.height} of {paralog_results_all.height} directions failed:",
+        _errors.group_by(reason=pl.col("error").str.slice(0, 100)).len().sort("len", descending=True),
     ])
     return
 
@@ -277,11 +277,9 @@ def _(gene_annot, mo, pair, reverse_pair):
     _chrom = dict(zip(gene_annot["gene_id"], gene_annot["chrom"]))
 
     def _line(p):
-        c = p.get("compensation") or {}
         if p["error"] != "none":
             return f"error: {p['error']}"
-        if not c:
-            return f"no kappa: {p.get('compensation_error')}"
+        c = p["compensation"]
         return (
             f"kappa = {c['kappa']:.2f} ({c['kappa_lo']:.2f} to {c['kappa_hi']:.2f})"
             f"{'' if c['kappa_bounded'] else ' [interval reaches the grid edge]'}, "
@@ -289,15 +287,28 @@ def _(gene_annot, mo, pair, reverse_pair):
             f"p(beta_A = 0) = {p['beta_a_test']['p']:.2g}, goodness of fit p = {c['p_gof']:.2g}"
         )
 
+    def _qc(gene, fit):
+        if not fit:
+            return f"{_names.get(gene, gene)}'s fit: failed"
+        d = fit["diagnostics"]
+        return (
+            f"{_names.get(gene, gene)}'s fit: {d['n_mice']} mice, {d['n_divergences']} divergences, "
+            f"max R-hat theta {d['theta']['max_rhat']:.3f}, own locus {d['beta_cis']['max_rhat']:.3f}"
+        )
+
     _a, _b = pair["gene_a"], pair["gene_b"]
-    _d = pair.get("diagnostics") or {}
+    _which = (
+        f", {pair['identity']:.0f}% identity, family of {pair['family_size']}"
+        if pair["pair_type"] == "paralog"
+        else f", matched to the paralogs {_names.get(pair['matched_1'], pair['matched_1'])} and {_names.get(pair['matched_2'], pair['matched_2'])}"
+    )
     mo.md(
         f"""
-    **A** = {_names.get(_a, _a)} ({_a}, chr{_chrom.get(_a)}) → **B** = {_names.get(_b, _b)} ({_b}, chr{_chrom.get(_b)}), {pair['pair_type']} pair{f", {pair['identity']:.0f}% identity, family of {pair['family_size']}" if pair['pair_type'] == 'paralog' else f", matched to {_names.get(pair['matched_a'], pair['matched_a'])} → {_names.get(pair['matched_b'], pair['matched_b'])}"}
+    **A** = {_names.get(_a, _a)} ({_a}, chr{_chrom.get(_a)}) → **B** = {_names.get(_b, _b)} ({_b}, chr{_chrom.get(_b)}), {pair['pair_type']} pair{_which}
 
     - **A → B:** {_line(pair)}
     - **B → A:** {_line(reverse_pair) if reverse_pair else 'not fitted'}
-    - {_d.get('n_mice')} mice; {_d.get('n_divergences')} divergences; max R-hat(theta) {(_d.get('theta') or {}).get('max_rhat', float('nan')):.3f}
+    - QC: {_qc(_b, pair.get('fit_b'))}; {_qc(_a, pair.get('fit_a'))}
     """
     )
     return
@@ -305,37 +316,37 @@ def _(gene_annot, mo, pair, reverse_pair):
 
 @app.cell
 def _(TISSUE, pathlib, pl):
-    # Which chunk's samples file holds each pair
-    pair_chunk = {}
+    # Which chunk's samples file holds each pair's fits
+    fit_chunk = {}
     for _f in pathlib.Path(f"processed/{TISSUE}/paralogs/pairs/chunks").glob("*.tsv"):
-        for _pid in pl.read_csv(_f, separator="\t")["pair_id"]:
-            pair_chunk[_pid] = int(_f.stem)
-    return (pair_chunk,)
+        for _fid in pl.read_csv(_f, separator="\t")["fit_id"]:
+            fit_chunk[_fid] = int(_f.stem)
+    return (fit_chunk,)
 
 
 @app.cell
-def _(TISSUE, load_result, np, pair, pair_chunk, pl):
-    def _():
-        # The pair's posterior samples, including the data the model saw
-        _nc = f"processed/{TISSUE}/paralogs/fits/{pair_chunk[pair['pair_id']]}.nc"
-        idata, err = load_result(_nc, pair["pair_id"])
+def _(TISSUE, fit_chunk, load_result, np, pair, pl):
+    def _load(gene):
+        """Posterior means and observed counts of the fit with `gene` as the response."""
+        nc = f"processed/{TISSUE}/paralogs/fits/{fit_chunk[pair['fit_id']]}.nc"
+        idata, err = load_result(nc, f"{pair['fit_id']}__{gene}")
         if err is not None:
             raise ValueError(err["error"])
         post = idata.posterior.to_dataset()
         obs = idata.observed_data.to_dataset()
         means = {v: post[v].mean(("chain", "draw")).values for v in post.data_vars}
         means["waves"] = [str(w) for w in post["beta_wave"]["waves"].values]
-        return (
-            pl.DataFrame({"mouse_id": [str(m) for m in obs["y"]["mice"].values], "y": obs["y"].values.astype(np.int64)}),
-            means,
-        )
+        data = pl.DataFrame({"mouse_id": [str(m) for m in obs["y"]["mice"].values], "y": obs["y"].values.astype(np.int64)})
+        return data, means
 
-    model_data, model_means = _()
-    return model_data, model_means
+    # The data each model saw, and its fitted terms: B's fit (theta) and A's fit (beta_A)
+    fit_b_data, fit_b_means = _load(pair["gene_b"])
+    fit_a_data, fit_a_means = _load(pair["gene_a"])
+    return fit_a_data, fit_a_means, fit_b_data, fit_b_means
 
 
 @app.cell
-def _(HAPLOTYPES, TISSUE, model_data, model_means, np, pair, pl):
+def _(HAPLOTYPES, TISSUE, fit_a_data, fit_a_means, fit_b_data, fit_b_means, np, pair, pl):
     def _():
         hap = {h: i for i, h in enumerate(HAPLOTYPES)}
         geno = (
@@ -343,21 +354,10 @@ def _(HAPLOTYPES, TISSUE, model_data, model_means, np, pair, pl):
             .filter(pl.col("gene_id").is_in([pair["gene_a"], pair["gene_b"]]))
             .select("gene_id", "mouse_id", "genotype")
         )
-        # A's reads: all reads (what the total model of beta_A uses) and unique reads
-        cc = (
-            pl.scan_parquet(f"processed/{TISSUE}/class_counts.parquet")
-            .filter(pl.col("gene_id") == pair["gene_a"])
-            .select("mouse_ids", "count", "unique_count")
-            .collect()
-            .to_dicts()[0]
-        )
-        a_reads = pl.DataFrame({
-            "mouse_id": [str(m) for m in cc["mouse_ids"]],
-            "a_total": np.sum(np.asarray(cc["count"]), axis=0),
-            "a_unique": np.sum(np.asarray(cc["unique_count"]), axis=0),
-        })
+        # Both fits use the same mice
         df = (
-            model_data
+            fit_b_data.rename({"y": "y_b"})
+            .join(fit_a_data.rename({"y": "y_a"}), "mouse_id")
             .join(geno.filter(gene_id=pair["gene_a"]).select("mouse_id", diplotype_a="genotype"), "mouse_id")
             .join(geno.filter(gene_id=pair["gene_b"]).select("mouse_id", diplotype_b="genotype"), "mouse_id")
             .join(
@@ -365,31 +365,34 @@ def _(HAPLOTYPES, TISSUE, model_data, model_means, np, pair, pl):
                 "mouse_id",
             )
             .join(pl.read_csv(f"processed/{TISSUE}/size_factors.txt", separator="\t"), "mouse_id")
-            .join(a_reads, "mouse_id", how="left")
         )
-        m = model_means
-        a1 = np.array([hap[d[0]] for d in df["diplotype_a"]]); a2 = np.array([hap[d[1]] for d in df["diplotype_a"]])
-        b1 = np.array([hap[d[0]] for d in df["diplotype_b"]]); b2 = np.array([hap[d[1]] for d in df["diplotype_b"]])
-        wave = np.array([m["waves"].index(w) for w in df["wave"]])
-        # Fitted terms of log mu (posterior means), as in the model
-        a_effect = (m["theta"][a1] + m["theta"][a2]) / 2
-        cis_b = np.logaddexp(m["beta_b"][b1], m["beta_b"][b2])
-        covariates = m["beta_male"] * (df["sex"] == "M").to_numpy() + m["beta_wave"][wave]
-        log_y = np.log((df["y"].to_numpy() + 0.5) / df["size_factor"].to_numpy())
-        beta_a = np.asarray(pair.get("beta_a") or [np.nan] * len(HAPLOTYPES))
-        a_own = np.logaddexp(beta_a[a1], beta_a[a2]) - np.log(2)
-        log_a = np.log((df["a_total"].to_numpy() + 0.5) / df["size_factor"].to_numpy())
+        a = [np.array([hap[d[k]] for d in df["diplotype_a"]]) for k in (0, 1)]
+        b = [np.array([hap[d[k]] for d in df["diplotype_b"]]) for k in (0, 1)]
+        male = (df["sex"] == "M").to_numpy()
+        sf = df["size_factor"].to_numpy()
+
+        def terms(m, y, own, other):
+            """Fitted own-locus and other-locus terms and the partial residuals of each,
+            from a fit's posterior means: log((y + 0.5) / size factor) minus everything
+            else in log mu."""
+            wave = np.array([m["waves"].index(w) for w in df["wave"]])
+            covariates = m["intercept"] + m["beta_male"] * male + m["beta_wave"][wave]
+            own_term = np.logaddexp(m["beta_cis"][own[0]], m["beta_cis"][own[1]])
+            other_term = (m["theta"][other[0]] + m["theta"][other[1]]) / 2
+            log_y = np.log((y + 0.5) / sf)
+            return own_term, other_term, log_y - covariates - other_term, log_y - covariates - own_term
+
+        own_b, theta_ab, resid_own_b, resid_theta_ab = terms(fit_b_means, df["y_b"].to_numpy(), b, a)
+        own_a, _theta_ba, resid_own_a, _ = terms(fit_a_means, df["y_a"].to_numpy(), a, b)
         return df.with_columns(
-            fitted_a_effect=a_effect,
-            fitted_cis_b=cis_b,
-            # B's unique reads with everything but A's locus taken out: theta's part
-            resid_for_a=log_y - m["intercept"] - cis_b - covariates,
-            # ... with everything but B's own locus taken out: b's part
-            resid_for_b=log_y - m["intercept"] - a_effect - covariates,
-            log_b=log_y,
-            # A's own expression (all reads) and the total model's prediction, both centered
-            log_a=log_a - np.nanmean(log_a),
-            fitted_a_own=a_own - np.nanmean(a_own),
+            # A's fit: A's unique reads vs A's own locus (beta_A)
+            fitted_own_a=own_a,
+            resid_own_a=resid_own_a,
+            # B's fit: B's unique reads vs A's locus (theta) and vs B's own locus
+            fitted_theta=theta_ab,
+            resid_theta=resid_theta_ab,
+            fitted_own_b=own_b,
+            resid_own_b=resid_own_b,
         )
 
     pair_mice = _()
@@ -401,36 +404,36 @@ def _(HAPLOTYPES, TISSUE, model_data, model_means, np, pair, pl):
 def _(lp, mo, pair, pair_mice, pl):
     def _():
         max_per_group = 15
-        # x: A's diplotype, ordered by A's own genetic effect (total model)
-        order = (
-            pair_mice.group_by("diplotype_a")
-            .agg(pl.col("fitted_a_own").first(), pl.col("fitted_a_effect").first(), n=pl.len())
+        # x: A's diplotype, ordered by A's own fitted effect
+        order = pair_mice.group_by("diplotype_a").agg(
+            pl.col("fitted_own_a").first(), pl.col("fitted_theta").first()
         )
-        x = lp.as_discrete("diplotype_a", order_by="fitted_a_own", order=1)
+        x = lp.as_discrete("diplotype_a", order_by="fitted_own_a", order=1)
         # keep the plot readable: at most max_per_group random mice per diplotype
         pts = pair_mice.filter(
             pl.int_range(pl.len()).shuffle(seed=0).over("diplotype_a") < max_per_group
         )
         top = (
-            lp.ggplot(pts, lp.aes(x, "log_a"))
-            + lp.geom_jitter(width=0.25, height=0, alpha=0.5, tooltips=lp.layer_tooltips(["mouse_id", "diplotype_a", "a_total"]))
-            + lp.geom_crossbar(lp.aes(x, y="fitted_a_own", ymin="fitted_a_own", ymax="fitted_a_own"), data=order, color="red", inherit_aes=False)
-            + lp.labs(x="", y="log A reads (centered)", title=f"A's locus → A ({pair['gene_a']}): all reads; red = total model (beta_A)")
+            lp.ggplot(pts, lp.aes(x, "resid_own_a"))
+            + lp.geom_jitter(width=0.25, height=0, alpha=0.5, tooltips=lp.layer_tooltips(["mouse_id", "diplotype_a", "diplotype_b", "y_a"]))
+            + lp.geom_crossbar(lp.aes(x, y="fitted_own_a", ymin="fitted_own_a", ymax="fitted_own_a"), data=order, color="red", inherit_aes=False)
+            + lp.labs(x="", y="partial residual, log A",
+                      title=f"A's locus → A ({pair['gene_a']}): unique reads with B's locus and covariates removed; red = log(e^beta_A1 + e^beta_A2)")
         )
         bottom = (
-            lp.ggplot(pts, lp.aes(x, "resid_for_a"))
-            + lp.geom_jitter(width=0.25, height=0, alpha=0.5, tooltips=lp.layer_tooltips(["mouse_id", "diplotype_a", "diplotype_b", "y"]))
-            + lp.geom_crossbar(lp.aes(x, y="fitted_a_effect", ymin="fitted_a_effect", ymax="fitted_a_effect"), data=order, color="red", inherit_aes=False)
+            lp.ggplot(pts, lp.aes(x, "resid_theta"))
+            + lp.geom_jitter(width=0.25, height=0, alpha=0.5, tooltips=lp.layer_tooltips(["mouse_id", "diplotype_a", "diplotype_b", "y_b"]))
+            + lp.geom_crossbar(lp.aes(x, y="fitted_theta", ymin="fitted_theta", ymax="fitted_theta"), data=order, color="red", inherit_aes=False)
             + lp.labs(x="A diplotype (ordered by A's own effect)", y="partial residual, log B",
-                      title=f"A's locus → B ({pair['gene_b']}): unique reads with B's locus and covariates removed; red = theta")
+                      title=f"A's locus → B ({pair['gene_b']}): unique reads with B's locus and covariates removed; red = (theta_a1 + theta_a2) / 2")
         )
         return lp.gggrid([top, bottom], ncol=1) + lp.ggsize(1100, 750)
 
     mo.vstack([
         mo.md(
-            "Per-mouse data of the model, against **A's diplotype** (ordered by A's own fitted effect, so A's expression rises left to right). "
-            "Top: A's expression, all of A's reads per size factor, which is what $\\beta_A$ is estimated from (the total model also adjusts for covariates and effective lengths, so the red marks are approximate here). "
-            "Bottom: B's unique reads, the model's response, as $\\log((y+0.5)/\\text{size factor})$ minus the fitted intercept, B's own-locus term, sex and wave: what is left for A's locus, with red = $(\\theta_{a_1} + \\theta_{a_2})/2$. "
+            "Per-mouse data of the two fits, against **A's diplotype** (ordered by A's own fitted effect, so A's expression rises left to right). "
+            "Each panel shows a gene's unique reads, the models' response, as $\\log((y+0.5)/\\text{size factor})$ minus the fitted intercept, sex, wave and the term for the locus not on the x-axis, with the fitted term for A's locus in red. "
+            "Top: A (A's fit): A's own effect, $\\beta_A$. Bottom: B (B's fit): A's effect on B, $\\theta$. "
             "Compensation shows as the bottom panel falling where the top rises. At most 15 random mice per diplotype are drawn."
         ),
         _(),
@@ -441,18 +444,18 @@ def _(lp, mo, pair, pair_mice, pl):
 @app.cell(hide_code=True)
 def _(lp, mo, pair, pair_mice, pl):
     def _():
-        order = pair_mice.group_by("diplotype_b").agg(pl.col("fitted_cis_b").first())
-        x = lp.as_discrete("diplotype_b", order_by="fitted_cis_b", order=1)
+        order = pair_mice.group_by("diplotype_b").agg(pl.col("fitted_own_b").first())
+        x = lp.as_discrete("diplotype_b", order_by="fitted_own_b", order=1)
         return (
-            lp.ggplot(pair_mice, lp.aes(x, "resid_for_b"))
-            + lp.geom_jitter(width=0.25, height=0, alpha=0.4, tooltips=lp.layer_tooltips(["mouse_id", "diplotype_b", "y"]))
-            + lp.geom_crossbar(lp.aes(x, y="fitted_cis_b", ymin="fitted_cis_b", ymax="fitted_cis_b"), data=order, color="red", inherit_aes=False)
+            lp.ggplot(pair_mice, lp.aes(x, "resid_own_b"))
+            + lp.geom_jitter(width=0.25, height=0, alpha=0.4, tooltips=lp.layer_tooltips(["mouse_id", "diplotype_b", "y_b"]))
+            + lp.geom_crossbar(lp.aes(x, y="fitted_own_b", ymin="fitted_own_b", ymax="fitted_own_b"), data=order, color="red", inherit_aes=False)
             + lp.labs(x="B diplotype", y="partial residual, log B",
                       title=f"B's own locus → B ({pair['gene_b']}): unique reads with A's locus and covariates removed; red = log(e^b1 + e^b2)")
             + lp.ggsize(1100, 380)
         )
 
-    mo.vstack([mo.md("B's own (cis) effects, the model's nuisance term, for reference:"), _()])
+    mo.vstack([mo.md("B's own-locus (cis) effects in B's fit, a nuisance term there, for reference:"), _()])
     return
 
 
@@ -461,7 +464,7 @@ def _(HAPLOTYPES, HAPLOTYPE_COLORS, lp, mo, np, pair, pl):
     def _():
         c = pair.get("compensation")
         if not c or pair.get("beta_a") is None:
-            return [mo.md(f"No compensation estimate: {pair.get('compensation_error') or pair.get('error')}")]
+            return [mo.md(f"No compensation estimate: {pair.get('error')}")]
         se = lambda cov: np.sqrt(np.clip(np.diag(np.asarray(cov)), 0, None))  # noqa: E731
         df = pl.DataFrame({
             "hap": HAPLOTYPES,
@@ -488,15 +491,23 @@ def _(HAPLOTYPES, HAPLOTYPE_COLORS, lp, mo, np, pair, pl):
             + lp.geom_hline(yintercept=0, color="grey") + lp.geom_vline(xintercept=0, color="grey")
             + lp.scale_color_manual(values=HAPLOTYPE_COLORS, breaks=HAPLOTYPES)
             + lp.coord_fixed() + lp.xlim(-lim, lim) + lp.ylim(-lim, lim)
-            + lp.labs(x="beta_A: A's locus → A (total model)", y="theta: A's locus → B",
+            + lp.labs(x="beta_A: A's locus → A (A's unique reads)", y="theta: A's locus → B",
                       title=f"kappa = {c['kappa']:.2f} ({c['kappa_lo']:.2f} to {c['kappa_hi']:.2f})",
                       color="haplotype", linetype="")
             + lp.ggsize(750, 600)
         )
+        effects = ["beta_a", "theta", "beta_b"]
+        if pair.get("beta_a_total") is not None:
+            # A's effects from the total-counts model (all reads), for comparison
+            df = df.with_columns(
+                beta_a_total=pl.Series(pair["beta_a_total"]),
+                beta_a_total_se=pl.Series(se(pair["cov_beta_a_total"])),
+            )
+            effects.append("beta_a_total")
         long = pl.concat([
             df.select("hap", effect=pl.lit(name), estimate=name, lo=pl.col(name) - 1.96 * pl.col(f"{name}_se"),
                       hi=pl.col(name) + 1.96 * pl.col(f"{name}_se"))
-            for name in ["beta_a", "theta", "beta_b"]
+            for name in effects
         ])
         bars = (
             lp.ggplot(long, lp.aes("hap", "estimate", color="hap"))
@@ -506,8 +517,8 @@ def _(HAPLOTYPES, HAPLOTYPE_COLORS, lp, mo, np, pair, pl):
             + lp.scale_color_manual(values=HAPLOTYPE_COLORS, breaks=HAPLOTYPES)
             + lp.guides(color="none")
             + lp.labs(x="haplotype", y="effect (log scale, sums to zero)",
-                      title="beta_a: A's locus → A;  theta: A's locus → B;  beta_b: B's locus → B (nuisance)")
-            + lp.ggsize(1100, 380)
+                      title="beta_a: A's locus → A;  theta: A's locus → B;  beta_b: B's locus → B (nuisance);  beta_a_total: total model, all of A's reads (comparison only)")
+            + lp.ggsize(1300, 380)
         )
         return [scatter, bars]
 

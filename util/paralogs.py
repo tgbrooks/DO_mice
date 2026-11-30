@@ -3,11 +3,11 @@ Paralog pairs for the paralog compensation analysis (steps/paralogs.smk).
 
 From Ensembl Compara mouse paralogs, keep pairs that are similar enough, not in a
 large (mostly old) gene family, on different autosomes (no tandem duplicates, no LD
-between the two loci) and both expressed. Each unordered pair gives two ordered pairs
-(A -> B and B -> A): the effect of gene A's locus on gene B's expression.
+between the two loci) and both expressed. Each (unordered) pair is analysed in both
+directions, A -> B and B -> A: the effect of one gene's locus on the other's expression.
 
-Null pairs: random gene pairs, matched on the expression of A and of B, on different
-autosomes and not paralogs of each other, analysed in exactly the same way.
+Null pairs: random gene pairs, each gene matched in expression to one gene of a paralog
+pair, on different autosomes and not paralogs of each other, analysed the same way.
 """
 
 import numpy as np
@@ -137,19 +137,8 @@ def select_pairs(
     return pairs.sort("gene_1", "gene_2"), report
 
 
-def ordered(pairs: pl.DataFrame) -> pl.DataFrame:
-    """Both directions of each unordered pair, as gene_a (locus) -> gene_b (response)."""
-    keep = ["identity", "homology_type", "family_id", "family_size"]
-    return pl.concat(
-        [
-            pairs.select(gene_a="gene_1", gene_b="gene_2", *keep),
-            pairs.select(gene_a="gene_2", gene_b="gene_1", *keep),
-        ]
-    ).sort("gene_a", "gene_b")
-
-
 def null_pairs(
-    paralog_ordered: pl.DataFrame,
+    paralog_pairs: pl.DataFrame,
     candidates: pl.DataFrame,
     all_paralogs: pl.DataFrame,
     *,
@@ -159,13 +148,14 @@ def null_pairs(
     max_tries: int = 1000,
 ) -> pl.DataFrame:
     """
-    For each ordered paralog pair (A, B), n_per_pair random pairs (A', B') with A' and
-    B' drawn from the `window` candidate genes nearest in expression rank to A and to B,
-    on different chromosomes, distinct, and not paralogs of each other (any identity).
-    Each null pair is drawn at most once.
+    For each (unordered) paralog pair (gene_1, gene_2), n_per_pair random pairs with the
+    first gene drawn from the `window` candidate genes nearest in expression rank to
+    gene_1 and the second likewise for gene_2; on different chromosomes, distinct, not
+    paralogs of each other (any identity), and each null pair drawn at most once.
 
     candidates: gene_id, chrom, expression (expressed autosomal genes).
     all_paralogs: unordered pairs (gene_1, gene_2) of all mouse paralogs.
+    Returns gene_1, gene_2 (the null pair) and matched_1, matched_2 (the paralogs).
     """
     rng = np.random.default_rng(seed)
     cand = candidates.sort("expression", "gene_id")
@@ -182,22 +172,23 @@ def null_pairs(
         return np.arange(lo, min(n, lo + window))
 
     rows, seen = [], set()
-    for a, b in paralog_ordered.select("gene_a", "gene_b").iter_rows():
-        if a not in rank or b not in rank:
+    for g1, g2 in paralog_pairs.select("gene_1", "gene_2").iter_rows():
+        if g1 not in rank or g2 not in rank:
             continue
-        near_a, near_b = near(a), near(b)
+        near_1, near_2 = near(g1), near(g2)
         for k in range(n_per_pair):
             for _ in range(max_tries):
-                i, j = rng.choice(near_a), rng.choice(near_b)
-                ga, gb = genes[i], genes[j]
+                i, j = rng.choice(near_1), rng.choice(near_2)
+                n1, n2 = genes[i], genes[j]
+                key = (min(n1, n2), max(n1, n2))
                 if (
-                    ga != gb
+                    n1 != n2
                     and chroms[i] != chroms[j]
-                    and (ga, gb) not in paralog_set
-                    and (ga, gb) not in seen
+                    and (n1, n2) not in paralog_set
+                    and key not in seen
                 ):
-                    seen.add((ga, gb))
-                    rows.append({"gene_a": ga, "gene_b": gb, "matched_a": a, "matched_b": b})
+                    seen.add(key)
+                    rows.append({"gene_1": n1, "gene_2": n2, "matched_1": g1, "matched_2": g2})
                     break
-    schema = {"gene_a": pl.String, "gene_b": pl.String, "matched_a": pl.String, "matched_b": pl.String}
+    schema = {"gene_1": pl.String, "gene_2": pl.String, "matched_1": pl.String, "matched_2": pl.String}
     return pl.DataFrame(rows, schema=schema)

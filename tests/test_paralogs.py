@@ -7,7 +7,6 @@ import pytest
 from util.paralogs import (
     families,
     null_pairs,
-    ordered,
     read_mouse_paralogs,
     select_pairs,
     unordered_pairs,
@@ -98,8 +97,6 @@ def test_select_pairs(paralogs, gene_chrom, expression):
     # f*: family too big; gC-gD: gene split
     assert pairs.select("gene_1", "gene_2").rows() == [("gA", "gB")]
     assert [n for _, n in report] == sorted([n for _, n in report], reverse=True)
-    both = ordered(pairs)
-    assert set(both.select("gene_a", "gene_b").rows()) == {("gA", "gB"), ("gB", "gA")}
 
 
 def test_null_pairs(paralogs, gene_chrom, expression):
@@ -113,21 +110,21 @@ def test_null_pairs(paralogs, gene_chrom, expression):
         .filter(pl.col("chrom").is_in(CHROMOSOMES))
     )
     all_paralogs = unordered_pairs(paralogs)
-    nulls = null_pairs(
-        ordered(pairs), candidates, all_paralogs, n_per_pair=5, window=20, seed=0
-    )
-    assert nulls.height == 10
+    nulls = null_pairs(pairs, candidates, all_paralogs, n_per_pair=5, window=20, seed=0)
+    assert nulls.height == 5  # one paralog pair
     paralog_set = set(all_paralogs.select("gene_1", "gene_2").rows())
     for r in nulls.to_dicts():
-        assert r["gene_a"] != r["gene_b"]
-        assert CHROM[r["gene_a"]] != CHROM[r["gene_b"]]
-        assert tuple(sorted([r["gene_a"], r["gene_b"]])) not in paralog_set
-    assert nulls.select("gene_a", "gene_b").is_unique().all()
-    # drawn near the matched gene in expression rank
+        assert r["gene_1"] != r["gene_2"]
+        assert CHROM[r["gene_1"]] != CHROM[r["gene_2"]]
+        assert tuple(sorted([r["gene_1"], r["gene_2"]])) not in paralog_set
+    # unique as unordered pairs
+    keys = {tuple(sorted(p)) for p in nulls.select("gene_1", "gene_2").rows()}
+    assert len(keys) == nulls.height
+    # each gene drawn near its matched paralog in expression rank
     rank = {g: i for i, g in enumerate(candidates.sort("expression")["gene_id"])}
     for r in nulls.to_dicts():
-        assert abs(rank[r["gene_a"]] - rank[r["matched_a"]]) < 20
-        assert abs(rank[r["gene_b"]] - rank[r["matched_b"]]) < 20
+        assert abs(rank[r["gene_1"]] - rank[r["matched_1"]]) < 20
+        assert abs(rank[r["gene_2"]] - rank[r["matched_2"]]) < 20
     # reproducible
-    again = null_pairs(ordered(pairs), candidates, all_paralogs, n_per_pair=5, window=20, seed=0)
+    again = null_pairs(pairs, candidates, all_paralogs, n_per_pair=5, window=20, seed=0)
     assert again.equals(nulls)

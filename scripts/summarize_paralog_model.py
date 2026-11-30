@@ -1,15 +1,19 @@
 """
-Summarize the paralog compensation fits of one chunk into a JSON list, one entry per
-ordered pair (A = locus gene, B = response gene):
-    theta, cov_theta       effect of A's locus on B (from the samples)
-    beta_a, cov_beta_a     A's haplotype effects on A's own expression (total-counts
-                           model, from the buffering results)
+Summarize the paralog compensation fits of one chunk into a JSON list, two entries per
+pair, one per direction (A = locus gene, B = response gene):
+    theta, cov_theta       effect of A's locus on B (B's fit)
+    beta_a, cov_beta_a     A's locus' effect on A itself: own-locus term of A's fit, from
+                           A's unique reads (like theta, so reads A shares with B cannot
+                           couple the two)
+    beta_b, cov_beta_b     B's own-locus term (B's fit)
     compensation           theta = kappa * beta_a by Deming-type regression: kappa (the
                            elasticity of B w.r.t. A; < 0 = compensation) with a profile
                            interval, the likelihood-ratio test of kappa = 0, and the
                            goodness of fit of a single kappa
     theta_test             chi2 test of theta = 0 (any effect of A's locus on B)
     beta_a_test            chi2 test of beta_a = 0 (strength of A's own genetic effects)
+    beta_a_total           A's effects from the total-counts model (all of A's reads),
+                           for comparison only (null if A has no total-model fit)
 """
 
 import argparse
@@ -28,7 +32,7 @@ KAPPA_GRID = np.linspace(-3, 3, 1201)
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--samples", help=".nc file from run_paralog_model.py")
-parser.add_argument("--chunk", help="chunk TSV: pair_id, pair_type, gene_a, gene_b")
+parser.add_argument("--chunk", help="chunk TSV: fit_id, pair_type, gene_1, gene_2")
 parser.add_argument("--buffering", help="results/{tissue}/buffering_full_results.parquet")
 parser.add_argument("--outfile")
 args = parser.parse_args()
@@ -46,58 +50,87 @@ def chi2_test(b, V):
 
 
 chunk = pl.read_csv(args.chunk, separator="\t")
-buffering = (
+genes = list(set(chunk["gene_1"]) | set(chunk["gene_2"]))
+total_beta = {}
+for row in (
     pl.scan_parquet(args.buffering)
-    .filter(pl.col("gene_id").is_in(list(set(chunk["gene_a"]))), pl.col("error") == "none")
+    .filter(pl.col("gene_id").is_in(genes), pl.col("error") == "none")
     .select("gene_id", "total_model")
     .collect()
-)
-total_beta = {}
-for row in buffering.to_dicts():
+    .to_dicts()
+):
     tm = row["total_model"]
     total_beta[row["gene_id"]] = (
-        np.array([tm["beta"][f"beta[{h}]"]["mean"] for h in HAPLOTYPES]),
-        np.asarray(tm["beta_cov"]),
+        [tm["beta"][f"beta[{h}]"]["mean"] for h in HAPLOTYPES],
+        tm["beta_cov"],
     )
+
+
+def load_fit(fit_id, gene):
+    """(summary, None) or (None, error message) for the fit with `gene` as the response."""
+    idata, err = load_result(args.samples, f"{fit_id}__{gene}")
+    if err is not None:
+        return None, f"{err['error_type']}: {err['error']}"
+    try:
+        return dict(**summarize_paralog_model(idata), runtime=float(idata.posterior.attrs["runtime_s"])), None
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+
 
 results = []
 for pair in chunk.to_dicts():
-    out = dict(pair)
-    idata, err = load_result(args.samples, pair["pair_id"])
-    if err is not None:
-        results.append({**out, "error": f"{err['error_type']}: {err['error']}"})
-        continue
-    try:
-        fit = summarize_paralog_model(idata)
-        out.update(fit, runtime=float(idata.posterior.attrs["runtime_s"]))
-        theta, V_theta = np.array(fit["theta"]), np.array(fit["cov_theta"])
-        out["theta_test"] = chi2_test(theta, V_theta)
-        if pair["gene_a"] not in total_beta:
-            out.update(error="none", compensation_error="no total-model fit for gene A")
+    fit_id = pair["fit_id"]
+    fits = {g: load_fit(fit_id, g) for g in (pair["gene_1"], pair["gene_2"])}
+    for gene_a, gene_b in [(pair["gene_1"], pair["gene_2"]), (pair["gene_2"], pair["gene_1"])]:
+        out = dict(
+            pair_id=f"{pair['pair_type']}__{gene_a}__{gene_b}",
+            fit_id=fit_id,
+            pair_type=pair["pair_type"],
+            gene_a=gene_a,
+            gene_b=gene_b,
+        )
+        (fit_a, err_a), (fit_b, err_b) = fits[gene_a], fits[gene_b]
+        if err_a or err_b:
+            out["error"] = "; ".join(
+                f"fit of {g}: {e}" for g, e in [(gene_a, err_a), (gene_b, err_b)] if e
+            )
             results.append(out)
             continue
-        beta_a, V_a = total_beta[pair["gene_a"]]
-        out.update(beta_a=beta_a.tolist(), cov_beta_a=V_a.tolist())
-        out["beta_a_test"] = chi2_test(beta_a, V_a)
+        theta, V_theta = np.array(fit_b["theta"]), np.array(fit_b["cov_theta"])
+        beta_a, V_a = np.array(fit_a["beta_cis"]), np.array(fit_a["cov_beta_cis"])
         dem = covariance_deming_regression(beta_a, theta, V_a, V_theta, grid=KAPPA_GRID)
+        theta_test = chi2_test(theta, V_theta)
         # Q at kappa = 0 is theta' V_theta^+ theta: profile likelihood ratio for kappa = 0
-        lr = max(out["theta_test"]["chi2"] - dem["Q"], 0.0)
-        out["compensation"] = dict(
-            kappa=dem["lambda"],
-            kappa_lo=dem["lo"],
-            kappa_hi=dem["hi"],
-            kappa_bounded=dem["bounded"],
-            kappa0_lr=lr,
-            kappa0_p=float(scipy.stats.chi2.sf(lr, 1)),
-            Q=dem["Q"],
-            df_gof=dem["df_gof"],
-            p_gof=dem["p_gof"],
+        lr = max(theta_test["chi2"] - dem["Q"], 0.0)
+        total = total_beta.get(gene_a)
+        out.update(
+            error="none",
+            theta=fit_b["theta"],
+            cov_theta=fit_b["cov_theta"],
+            beta_a=fit_a["beta_cis"],
+            cov_beta_a=fit_a["cov_beta_cis"],
+            beta_b=fit_b["beta_cis"],
+            cov_beta_b=fit_b["cov_beta_cis"],
+            theta_test=theta_test,
+            beta_a_test=chi2_test(beta_a, V_a),
+            compensation=dict(
+                kappa=dem["lambda"],
+                kappa_lo=dem["lo"],
+                kappa_hi=dem["hi"],
+                kappa_bounded=dem["bounded"],
+                kappa0_lr=lr,
+                kappa0_p=float(scipy.stats.chi2.sf(lr, 1)),
+                Q=dem["Q"],
+                df_gof=dem["df_gof"],
+                p_gof=dem["p_gof"],
+            ),
+            beta_a_total=total[0] if total else None,
+            cov_beta_a_total=total[1] if total else None,
+            # B's fit (theta) and A's fit (beta_a): covariates, dispersion, QC
+            fit_b={k: fit_b[k] for k in ("intercept", "beta_male", "beta_wave", "waves", "log_disp", "diagnostics", "runtime")},
+            fit_a={k: fit_a[k] for k in ("intercept", "beta_male", "beta_wave", "waves", "log_disp", "diagnostics", "runtime")},
         )
-        out.update(error="none", compensation_error="none")
-    except Exception as e:
-        print(f"Encountered an error summarizing {pair['pair_id']}:\n{e}")
-        out = {**dict(pair), "error": f"{type(e).__name__}: {e}"}
-    results.append(out)
+        results.append(out)
 
 with open(args.outfile, "wt") as f:
     json.dump(results, f)

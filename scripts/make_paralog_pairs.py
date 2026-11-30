@@ -1,12 +1,13 @@
 """
-Build the ordered paralog pairs (and matched null pairs) for one tissue and split them
-into chunks for the pipeline. See util/paralogs.py for the selection.
+Build the paralog pairs (and matched null pairs) for one tissue and split them into
+chunks for the pipeline. See util/paralogs.py for the selection. Pairs are unordered:
+each is fitted with each gene as the response, giving both directions (A -> B, B -> A).
 
 Writes into --outdir:
-    pairs.parquet       all ordered pairs: pair_id, pair_type (paralog / null),
-                        gene_a (locus), gene_b (response), and annotations
+    pairs.parquet       all pairs: fit_id, pair_type (paralog / null), gene_1, gene_2,
+                        and annotations (identity, family; matched_1/2 for null pairs)
     report.txt          number of pairs left after each filter
-    chunks/{i}.tsv      pair_id, pair_type, gene_a, gene_b; one model-fitting job each
+    chunks/{i}.tsv      fit_id, pair_type, gene_1, gene_2; one model-fitting job each
 """
 
 import argparse
@@ -16,7 +17,7 @@ import numpy as np
 import polars as pl
 import yaml
 
-from util.paralogs import null_pairs, ordered, read_mouse_paralogs, select_pairs, unordered_pairs
+from util.paralogs import null_pairs, read_mouse_paralogs, select_pairs, unordered_pairs
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--paralogs", help="Compara homologies TSV (mouse paralog rows suffice)")
@@ -54,7 +55,10 @@ pairs, report = select_pairs(
     min_expression=params["min_median_unique_reads"],
     chromosomes=chromosomes,
 )
-paralog_ordered = ordered(pairs).with_columns(pair_type=pl.lit("paralog"))
+paralog_pairs = pairs.select(
+    "gene_1", "gene_2", "identity", "homology_type", "family_id", "family_size",
+    pair_type=pl.lit("paralog"),
+)
 
 candidates = (
     expression.filter(pl.col("expression") >= params["min_median_unique_reads"])
@@ -62,7 +66,7 @@ candidates = (
     .filter(pl.col("chrom").is_in(chromosomes))
 )
 nulls = null_pairs(
-    paralog_ordered,
+    paralog_pairs,
     candidates,
     unordered_pairs(paralogs),
     n_per_pair=params["n_null_per_pair"],
@@ -70,22 +74,24 @@ nulls = null_pairs(
     seed=params["seed"],
 ).with_columns(pair_type=pl.lit("null"))
 
-all_pairs = pl.concat([paralog_ordered, nulls], how="diagonal_relaxed").with_columns(
-    pair_id=pl.concat_str("pair_type", "gene_a", "gene_b", separator="__")
+all_pairs = pl.concat([paralog_pairs, nulls], how="diagonal_relaxed").with_columns(
+    fit_id=pl.concat_str("pair_type", "gene_1", "gene_2", separator="__")
 )
-assert all_pairs["pair_id"].is_unique().all()
+assert all_pairs["fit_id"].is_unique().all()
 
 outdir = pathlib.Path(args.outdir)
 (outdir / "chunks").mkdir(parents=True, exist_ok=True)
 all_pairs.write_parquet(outdir / "pairs.parquet")
 size = params["pairs_per_chunk"]
-cols = ["pair_id", "pair_type", "gene_a", "gene_b"]
+cols = ["fit_id", "pair_type", "gene_1", "gene_2"]
+n_chunks = len(range(0, all_pairs.height, size))
 for i, start in enumerate(range(0, all_pairs.height, size)):
     all_pairs.slice(start, size).select(cols).write_csv(outdir / "chunks" / f"{i}.tsv", separator="\t")
 
 lines = [f"{n:>10,}  {label}" for label, n in report]
-lines.append(f"{paralog_ordered.height:>10,}  ordered paralog pairs (both directions)")
 lines.append(f"{nulls.height:>10,}  null pairs")
-lines.append(f"{all_pairs.height:>10,}  pairs in total, in {len(range(0, all_pairs.height, size))} chunks")
+lines.append(
+    f"{all_pairs.height:>10,}  pairs in total (each fitted both ways), in {n_chunks} chunks"
+)
 (outdir / "report.txt").write_text("\n".join(lines) + "\n")
 print("\n".join(lines))

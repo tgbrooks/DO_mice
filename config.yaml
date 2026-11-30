@@ -175,9 +175,10 @@ paralogs:
   max_family_size: 10
   ## Both genes need at least this median (over mice) of unique reads
   min_median_unique_reads: 20
-  ## Null pairs per ordered paralog pair, each gene drawn from this many genes closest
-  ## in expression to A and to B
+  ## Null pairs per paralog pair, each gene drawn from this many genes closest in
+  ## expression to one of the paralogs
   n_null_per_pair: 1
   null_match_window: 100
   seed: 1
-  pairs_per_chunk: 20
+  ## Pairs per job; each pair is fitted twice (each gene as the response)
+  pairs_per_chunk: 10
