@@ -52,6 +52,7 @@ def default_targets() -> list[str]:
         targets += [
             #f"results/{tissue}/buffering.txt",
             f"results/{tissue}/buffering_full_results.parquet",
+            f"results/{tissue}/paralog_results.parquet",
             f"processed/{tissue}/class_counts.parquet",
             #f"processed/{tissue}/frag_dist.txt",
         ]
