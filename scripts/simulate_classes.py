@@ -226,7 +226,7 @@ def simulate_gene(gene_id, id_array):
     gene_base_expr = gene_data_all.counts.sum(axis=1).mean(axis=0)
 
     # Buffering factor
-    has_buffering = has_ase & (rng.random() > config["buffering_frac"])
+    has_buffering = has_ase & (rng.random() < config["buffering_frac"])
     if has_buffering:
         buffering_factor = rng.uniform(
             config["buffering_factor_lo"], config["buffering_factor_hi"]

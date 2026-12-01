@@ -166,7 +166,7 @@ simulated_classes:
     ## otherwise normal with this sd
     beta_frac_zero: 0.33
     beta_std: 0.25
-    ## Genes with ASE are buffered with probability 1 - buffering_frac, with a
+    ## Genes with ASE are buffered with probability buffering_frac, with a
     ## buffering factor (lambda) uniform between lo and hi
     buffering_frac: 0.5
     buffering_factor_lo: 0.0
