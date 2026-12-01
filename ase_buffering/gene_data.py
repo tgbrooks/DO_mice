@@ -21,6 +21,23 @@ import scipy.optimize
 
 from util.compat_classes import CompatClassesDf
 
+DEFAULTS = dict(
+    # Leave out mice with no reads of the gene (no information about their ASE)
+    drop_all_zeros=True,
+    # q_hat: class proportions below this are raised to it (a class a haplotype never
+    # produces in the data keeps a small probability, so the model can move it)
+    q_hat_floor=1e-5,
+    # Dispersion (alpha) trend, fitted on the variance of class proportions among mice
+    # of the same diplotype (justified in notebooks/dispersion_fitting.py):
+    alpha_min_mice=4,  # diplotypes with fewer mice are left out of the fit
+    # Only classes where the diplotype's two haplotypes have similar q_hat (|log ratio|
+    # below this) enter the fit, so that ASE does not inflate the variance
+    alpha_max_abs_log_q_ratio=0.5,
+    alpha_trend_formula="~ log_prop",  # log(1 / alpha) as a function of log(proportion)
+    alpha_floor=0.1,  # fitted alpha is clipped to [alpha_floor, alpha_ceil]
+    alpha_ceil=1e10,
+)
+
 
 @dataclass
 class GeneData:
@@ -53,6 +70,12 @@ def prepare_gene_data(
     gene_effective_lengths: pl.DataFrame,
     config: dict,
 ) -> GeneData:
+    """
+    The gene's data as the ASE model takes it. config: min_genotype_confidence
+    (mice whose call has confidence at or below it are left out; required) and
+    overrides of DEFAULTS.
+    """
+    config = {**DEFAULTS, **config}
     total_counts = pl.DataFrame(
         {
             "mouse_id": gene_class_counts.ids,
@@ -71,7 +94,7 @@ def prepare_gene_data(
         .filter(
             # All-zero samples are useless for ASE model
             # (though they still need to be retained for the total counts model)
-            pl.col("total_counts") > 0 if config.get("drop_all_zeros", True) else True,
+            pl.col("total_counts") > 0 if config["drop_all_zeros"] else True,
             pl.col("genotype_confidence") > config["min_genotype_confidence"],
             pl.col("mouse_id").is_in(gene_class_counts.ids),
         )
@@ -128,9 +151,10 @@ def prepare_gene_data(
         for i in range(n_classes)
     ]
 
-    q_hat = estimate_class_proportions(counts, hap1, hap2, n_haps)
-    # TODO: estimate_class_alpha fails if no diplotype has >= 4 mice; needs a fallback curve.
-    alpha, _ = estimate_class_alpha(gene_class_counts, q_hat, hap1, hap2)
+    q_hat = estimate_class_proportions(counts, hap1, hap2, n_haps, floor=config["q_hat_floor"])
+    # TODO: estimate_class_alpha fails if no diplotype has >= alpha_min_mice mice; needs
+    # a fallback curve.
+    alpha, _ = estimate_class_alpha(gene_class_counts, q_hat, hap1, hap2, config=config)
     info = eta_information(counts, q_hat, hap1, hap2, alpha)
 
     est_hap_total_counts = np.array(
@@ -178,7 +202,9 @@ def prepare_gene_data(
     )
 
 
-def estimate_class_proportions(class_counts, hap1, hap2, n_haps):
+def estimate_class_proportions(
+    class_counts, hap1, hap2, n_haps, floor=DEFAULTS["q_hat_floor"]
+):
     """Simple estimate of q_gi (the proportion of reads from haplotype g going to class i) assuming NO ASE
 
     So p_j = 1/2 for all samples j. This reduces to a linear equation.
@@ -195,12 +221,12 @@ def estimate_class_proportions(class_counts, hap1, hap2, n_haps):
         [scipy.optimize.nnls(X, class_props[:, i])[0] for i in range(n_classes)]
     ).T
     # Force not too tiny to be conservative
-    q_hat[q_hat < 1e-5] = 1e-5
+    q_hat[q_hat < floor] = floor
     q_hat /= q_hat.sum(axis=1)[:, None]
     return q_hat  # n_haps x n_classes
 
 
-def estimate_class_alpha(gene_data, q_hat=None, hap1=None, hap2=None):
+def estimate_class_alpha(gene_data, q_hat=None, hap1=None, hap2=None, config=None):
     """
     Compute alpha as a function of read class proportion (p).
     Fit by IRLS alpha by first estimating variance of p
@@ -208,7 +234,9 @@ def estimate_class_alpha(gene_data, q_hat=None, hap1=None, hap2=None):
 
     q_hat from estimate_class_proportions()
     If q_hat, hap1, or hap2 are not provided, expected to be in gene_data
+    config: overrides of DEFAULTS (the alpha_* settings)
     """
+    config = {**DEFAULTS, **(config or {})}
     temp = []
     q_hat = q_hat if q_hat is not None else gene_data.q_hat
     hap1 = hap1 if hap1 is not None else gene_data.hap1
@@ -219,12 +247,14 @@ def estimate_class_alpha(gene_data, q_hat=None, hap1=None, hap2=None):
     for (h1, h2), dat in haps.group_by(["hap1", "hap2"]):
         these_mice = dat["mouse_id"]
         these_mice_ids = np.where(np.isin(gene_data.ids, these_mice))
-        if len(these_mice) < 4:
+        if len(these_mice) < config["alpha_min_mice"]:
             # Variance too high in this diplotype, ignore
             continue
         these_counts = gene_data.counts[these_mice_ids]
         tots = np.sum(these_counts, axis=1)
-        q_hat_close = np.abs(np.log(q_hat[h1] / q_hat[h2])) < 0.5
+        q_hat_close = (
+            np.abs(np.log(q_hat[h1] / q_hat[h2])) < config["alpha_max_abs_log_q_ratio"]
+        )
         with np.errstate(divide="ignore", invalid="ignore"):
             props = these_counts / np.sum(these_counts, axis=1, keepdims=True)
             mprops = np.mean(props, axis=0)
@@ -245,9 +275,12 @@ def estimate_class_alpha(gene_data, q_hat=None, hap1=None, hap2=None):
                 }
             )
         )
-    # TODO: handle case where no mice have < 4. Currently this crashes and those genes are ignored.
+    # TODO: handle the case where no diplotype has enough mice. Currently this crashes
+    # and those genes are ignored.
     df = pl.concat(temp)
-    X, inv_alpha_fit_coeffs, model_spec = _fit_inv_alpha_trend(df)
+    X, inv_alpha_fit_coeffs, model_spec = _fit_inv_alpha_trend(
+        df, formula=config["alpha_trend_formula"]
+    )
 
     # Report fit curve
     inv_alpha_fit = np.exp(X @ inv_alpha_fit_coeffs)
@@ -255,12 +288,19 @@ def estimate_class_alpha(gene_data, q_hat=None, hap1=None, hap2=None):
 
     # Now get sample-level trend-curve values
     q_hat_mean = (q_hat[hap1] + q_hat[hap2]) / 2
-    alpha = _predict_alpha(model_spec, inv_alpha_fit_coeffs, q_hat_mean, floor=0.1)
+    alpha = _predict_alpha(
+        model_spec,
+        inv_alpha_fit_coeffs,
+        q_hat_mean,
+        floor=config["alpha_floor"],
+        ceil=config["alpha_ceil"],
+    )
     return alpha, df_out
 
 
-def _fit_inv_alpha_trend(df: pl.DataFrame, n_iter: int = 20):
-    """Quasi-likelihood fit of E[V] = m*invT + m^2 * exp(spline(log m)). Uses all classes."""
+def _fit_inv_alpha_trend(df: pl.DataFrame, formula: str, n_iter: int = 20):
+    """Quasi-likelihood fit of E[V] = m*invT + m^2 * exp(f(log m)), f given by formula.
+    Uses all classes."""
     df = df.with_row_index("_index")
     fit_mask = (df["q_hat_close"] & df["log_prop"].is_finite()).to_numpy()
     _, g = np.unique(df.select("hap1", "hap2").to_numpy(), axis=0, return_inverse=True)
@@ -272,7 +312,7 @@ def _fit_inv_alpha_trend(df: pl.DataFrame, n_iter: int = 20):
 
     finite = df["log_prop"].is_finite().to_numpy()
     spec = (
-        formulaic.Formula("~ log_prop")  # linear fit line
+        formulaic.Formula(formula)
         .get_model_matrix(df.filter(fit_mask))
         .model_spec
     )
@@ -303,7 +343,7 @@ def _fit_inv_alpha_trend(df: pl.DataFrame, n_iter: int = 20):
     return Xn, c, spec
 
 
-def _predict_alpha(spec, c, q_hat_mean, floor=0.1, ceil=1e10):
+def _predict_alpha(spec, c, q_hat_mean, floor, ceil):
     X2 = spec.get_model_matrix(pl.DataFrame({"log_prop": np.log(q_hat_mean.ravel())}))
     inv_alpha = np.exp(X2.to_numpy() @ c).reshape(q_hat_mean.shape)
     return np.clip(1 / inv_alpha, floor, ceil)

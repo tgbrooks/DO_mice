@@ -1,9 +1,5 @@
-## Configuration for the Diversity Outbred (DO) mouse GBRS pipeline.
+## Configuration for the Diversity Outbred (DO) mouse ASE / buffering pipeline.
 ## Run snakemake from within this directory (see README.md).
-
-
-# Annotation to use, compatible with the GBRS reference
-gtf: "/project/itmatlab/genomes/mouse/GRCm39/Ensembl.v105/Mus_musculus.GRCm39.105.gtf.gz"
 
 ## Maximum number of mice to process per tissue. Mice are taken in sorted order
 ## from the tissue's sample table (intersected with the mice that have
@@ -13,8 +9,25 @@ max_samples: null
 
 chromosomes: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "X"]
 
-# Threshold of genes to exclude from our buffering analysis
-MIN_MEDIAN_COUNTS: 50
+## Genes, mice and sampling for the models (steps/analyze.smk, steps/paralogs.smk)
+models:
+  ## A gene's models leave out mice whose diplotype call for it has confidence at or
+  ## below this (ASE, total, buffering and paralog models alike)
+  min_genotype_confidence: 0.9
+  ## Genes with a median (over mice) of fewer reads than this are not modelled (ASE,
+  ## total and buffering models)
+  min_median_reads: 50
+  ## ASE model: genes with fewer heterozygous mice than this are not fitted
+  min_n_het: 50
+  ## Genes per model-fitting job
+  genes_per_chunk: 100
+  ## MCMC (nutpie, via pm.sample): draws per chain, chains, random seed and NUTS
+  ## target acceptance rate, per model
+  sampling:
+    # ASE: target_accept 0.8 gave noticeably worse R-hat / ESS on simulated data
+    ase: {draws: 1000, chains: 4, seed: 100, target_accept: 0.9}
+    total: {draws: 500, chains: 4, seed: 101, target_accept: 0.8}
+    paralog: {draws: 500, chains: 4, seed: 102, target_accept: 0.9}
 
 # Mouse IDs of outlier / problematic mice (e.g., likely sample swap)
 outlier_ids: 
@@ -130,8 +143,37 @@ gbrs:
   ## Threads for bowtie.
   align_threads: 8
 
+## Class-level simulation (steps/simulate_classes.smk, scripts/simulate_classes.py):
+## read-class counts simulated for the genes in resources/simulated_gene_ids.txt and
+## the reference tissue's mice, mimicking that tissue's data
 simulated_classes:
+  reference_tissue: "Adipose"
   n_chunks: 10
+  seed: 1
+  parameters:
+    ## Estimated from an Adipose run of 250 mice:
+    ## sigma_u (per-mouse ASE spread) is 0 for this fraction of genes, otherwise
+    ## log-normal with this mean and sd of log sigma_u; likewise sigma_gamma
+    ## (non-additive haplotype-pair effects)
+    sigma_u_zero_frac: 0.4
+    log_sigma_u_mean: -2.1
+    log_sigma_u_std: 0.7
+    sigma_gamma_zero_frac: 0.6
+    log_sigma_gamma_mean: -2.9
+    log_sigma_gamma_std: 0.9
+    ## Not estimated from real data:
+    ## haplotype effects beta are all 0 (no ASE) for this fraction of genes,
+    ## otherwise normal with this sd
+    beta_frac_zero: 0.33
+    beta_std: 0.25
+    ## Genes with ASE are buffered with probability 1 - buffering_frac, with a
+    ## buffering factor (lambda) uniform between lo and hi
+    buffering_frac: 0.5
+    buffering_factor_lo: 0.0
+    buffering_factor_hi: 0.5
+    ## sd of the sex and DO-wave effects on total expression
+    sex_effect_std: 0.1
+    DO_wave_effect_std: 0.05
 
 ## Paralog compensation analysis (steps/paralogs.smk, util/paralogs.py)
 paralogs:
@@ -144,6 +186,9 @@ paralogs:
   max_family_size: 10
   ## Both genes need at least this median (over mice) of unique reads
   min_median_unique_reads: 20
+  ## Pairs with fewer mice (with both genes' reads and confident genotypes at both
+  ## loci) than this are not fitted
+  min_mice: 50
   ## Null pairs per paralog pair, each gene drawn from this many genes closest in
   ## expression to one of the paralogs
   n_null_per_pair: 1

@@ -42,6 +42,7 @@ print(f"Running on {len(gene_ids)} genes (gene_ids={gene_ids[:5]}...")
 
 config = yaml.load(open("config.yaml"), Loader=yaml.Loader)
 HAPLOTYPES = config["haplotypes"].split(",")
+MODELS = config["models"]
 
 effective_lengths = pl.read_parquet(
     f"processed/{TISSUE}/effective_lengths.by_gene.parquet"
@@ -74,7 +75,7 @@ for gene_id in gene_ids:
             "mouse_id", "haplotype", "effective_length"
         )
         median_expr = np.median(gene_class_counts.counts.sum(axis=1))
-        if median_expr < 50:
+        if median_expr < MODELS["min_median_reads"]:
             print(f"Skipping {gene_id} - median expression too low")
             continue
 
@@ -85,7 +86,7 @@ for gene_id in gene_ids:
             genotypes,
             gene_effective_lengths,
             config=dict(
-                min_genotype_confidence=0.9,
+                min_genotype_confidence=MODELS["min_genotype_confidence"],
             ),
         )
 

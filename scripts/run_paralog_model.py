@@ -24,16 +24,14 @@ parser.add_argument("--chunk", help="chunk TSV: fit_id, pair_type, gene_1, gene_
 parser.add_argument("--class_counts", help="processed/{tissue}/class_counts.parquet")
 parser.add_argument("--outfile", help=".nc output file")
 parser.add_argument("--cores", type=int, default=4)
-parser.add_argument("--chains", type=int, default=4)
-parser.add_argument("--draws", type=int, default=500)
 parser.add_argument("--config", default=None, help="JSON dict overriding DEFAULTS")
 args = parser.parse_args()
 
 CONFIG = {**DEFAULTS, **(json.loads(args.config) if args.config else {})}
-MIN_GENOTYPE_CONFIDENCE = 0.9  # as for the ASE and total models
-MIN_MICE = 50
-
 config = yaml.safe_load(open("config.yaml"))
+MIN_GENOTYPE_CONFIDENCE = config["models"]["min_genotype_confidence"]
+MIN_MICE = config["paralogs"]["min_mice"]
+SAMPLING = config["models"]["sampling"]["paralog"]
 HAPLOTYPES = config["haplotypes"].split(",")
 HAP_TO_NUM = {h: i for i, h in enumerate(HAPLOTYPES)}
 
@@ -122,13 +120,13 @@ def fit(df: pl.DataFrame, own: str, other: str):
         config=CONFIG,
     ):
         return pm.sample(
-            args.draws,
+            SAMPLING["draws"],
             cores=args.cores,
-            chains=args.chains,
-            random_seed=102,
+            chains=SAMPLING["chains"],
+            random_seed=SAMPLING["seed"],
             nuts_sampler="nutpie",
             quiet=True,
-            target_accept=CONFIG["target_accept"],
+            target_accept=SAMPLING["target_accept"],
         )
 
 
@@ -155,6 +153,7 @@ for pair in chunk.to_dicts():
                 response_gene=genes_of[own],
                 other_gene=genes_of[other],
                 config=json.dumps(CONFIG),
+                sampling=json.dumps(SAMPLING),
                 runtime_s=time.time() - start,
             )
             results[key] = idata

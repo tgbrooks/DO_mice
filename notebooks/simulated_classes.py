@@ -47,8 +47,8 @@ def _():
 
 
 @app.cell
-def _():
-    SIM_REF_TISSUE = "Adipose"
+def _(config):
+    SIM_REF_TISSUE = config["simulated_classes"]["reference_tissue"]
     return (SIM_REF_TISSUE,)
 
 
@@ -261,6 +261,7 @@ def _(lp):
 def _(
     HAPLOTYPES,
     TISSUE,
+    config,
     effective_lengths,
     genotypes,
     load_class_counts,
@@ -280,7 +281,9 @@ def _(
                 effective_lengths.filter(gene_id=gene_id).select(
                     "mouse_id", "haplotype", "effective_length"
                 ),
-                config=dict(min_genotype_confidence=0.9),
+                config=dict(
+                    min_genotype_confidence=config["models"]["min_genotype_confidence"]
+                ),
             )
             for gene_id, gene_class_counts in class_counts.items()
         }
@@ -957,13 +960,14 @@ def _(
 
 @app.cell(hide_code=True)
 def _(
-    HAPLOTYPES,
-    HAPLOTYPE_COLORS,
-    OUTLIER_MOUSE_IDS,
     allele_unique,
+    config,
     gene_selector,
     genotypes,
+    HAPLOTYPE_COLORS,
+    HAPLOTYPES,
     lp,
+    OUTLIER_MOUSE_IDS,
     pl,
     size_factors,
 ):
@@ -975,7 +979,7 @@ def _(
             "mouse_id",
         ).filter(
             ~pl.col("mouse_id").is_in(OUTLIER_MOUSE_IDS),
-            pl.col("genotype_confidence") > 0.9,
+            pl.col("genotype_confidence") > config["models"]["min_genotype_confidence"],
         )
         max_expr = au.select(
             max=(pl.col("total_reads") / pl.col("size_factor")).max()

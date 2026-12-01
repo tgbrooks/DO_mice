@@ -9,7 +9,7 @@ with app.setup:
     import yaml
 
     from util.compat_classes import load_class_counts
-    from ase_buffering.gene_data import estimate_class_alpha, prepare_gene_data
+    from ase_buffering.gene_data import DEFAULTS, estimate_class_alpha, prepare_gene_data
 
     TISSUE = "Adipose"
 
@@ -18,7 +18,8 @@ with app.setup:
 def _():
     config = yaml.load(open("config.yaml"), Loader=yaml.Loader)
     HAPLOTYPES = config["haplotypes"].split(",")
-    return (HAPLOTYPES,)
+    MIN_GENOTYPE_CONFIDENCE = config["models"]["min_genotype_confidence"]
+    return HAPLOTYPES, MIN_GENOTYPE_CONFIDENCE
 
 
 @app.cell
@@ -60,6 +61,15 @@ def _(mo):
     Dispersion is given by $\alpha$ parameter such that: $var = \mu + \mu^2/\alpha$ (note: inverse of dispersion parameter used in some situations like DESeq2).
     We fit $\alpha$ as a function of $p$, the proportion of reads coming from a given class, by IRLS (`estimate_class_alpha` in `ase_buffering/gene_data.py`); the ASE model takes the fitted $\alpha$ as fixed.
     """)
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(
+        "Settings of the fit (`DEFAULTS` in `ase_buffering/gene_data.py`):\n\n"
+        + "\n".join(f"- `{k}`: {v}" for k, v in DEFAULTS.items() if k.startswith(("alpha_", "q_hat")))
+    )
     return
 
 
@@ -185,7 +195,7 @@ def _():
 
 
 @app.cell
-def _(class_counts, effective_lengths, genotypes, mo):
+def _(MIN_GENOTYPE_CONFIDENCE, class_counts, effective_lengths, genotypes, mo):
     @mo.cache
     def get_gene_data_cached(gene_id):
         return prepare_gene_data(
@@ -195,7 +205,7 @@ def _(class_counts, effective_lengths, genotypes, mo):
             effective_lengths.filter(gene_id=gene_id).select(
                 "mouse_id", "haplotype", "effective_length"
             ),
-            config=dict(min_genotype_confidence=0.9),
+            config=dict(min_genotype_confidence=MIN_GENOTYPE_CONFIDENCE),
         )
 
     return (get_gene_data_cached,)

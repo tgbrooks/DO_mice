@@ -1,7 +1,8 @@
 rule simulate_reads:
     """ Create reads covering each transcript """
     input:
-        "gbrs_ref/v116/all_haps.cdna.fa"
+        fasta = "gbrs_ref/v116/all_haps.cdna.fa",
+        gtf = "gbrs_ref/v116/reference.gtf.gz",
     output:
         R1 = "processed/simulated_reads/fastq/{haplotype}_R1.fastq.gz",
         R2 = "processed/simulated_reads/fastq/{haplotype}_R2.fastq.gz",

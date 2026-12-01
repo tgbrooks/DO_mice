@@ -9,6 +9,16 @@ from util.compat_classes import CompatClassesDf, get_gene_totals
 
 SEX_TO_NUM = {"F": 0, "M": 1}
 
+DEFAULTS = dict(
+    sigma_intercept=2.0,  # prior sd of the intercept, around log(mean expression / 2)
+    sigma_beta=2.0,  # haplotype effects
+    sigma_male=2.0,
+    sigma_wave=0.5,  # DO-wave effects
+    sigma_nu=0.1,  # non-additive diplotype effects (fixed scale: expected small)
+    disp_prior_median=0.01,  # NB dispersion: log_disp ~ N(log(this), sigma_log_disp)
+    sigma_log_disp=2.0,
+)
+
 
 def make_total_model(
     gene_id: str,
@@ -16,7 +26,8 @@ def make_total_model(
     diplotypes: pl.DataFrame,
     sample_info: pl.DataFrame,
     gene_effective_lengths: pl.DataFrame,
-    min_genotype_confidence: float = 0.9,
+    min_genotype_confidence: float,
+    config: dict | None = None,
 ) -> pm.Model:
     """Create a model of the total counts
 
@@ -28,7 +39,9 @@ def make_total_model(
     min_genotype_confidence: mice whose call for this gene has genotype_confidence at
         or below this are dropped (if the column is present). Keep this the same as
         prepare_gene_data's threshold so both models use the same genotypes.
+    config: overrides of DEFAULTS (the priors)
     """
+    config = {**DEFAULTS, **(config or {})}
 
     diplotypes = diplotypes.filter(gene_id=gene_id)
     if "genotype_confidence" in diplotypes.columns:
@@ -125,17 +138,24 @@ def make_total_model(
         )
         _mean_expr = pm.Data("mean_expr", mean_expr)
 
-        intercept = pm.Normal("intercept", mu=np.log(_mean_expr), sigma=2)
-        beta = pm.ZeroSumNormal("beta", sigma=2, dims="haplotypes")
-        beta_male = pm.Normal("beta_male", sigma=2)
-        beta_DO_wave = pm.ZeroSumNormal("beta_DO_wave", sigma=0.5, dims="DO_waves")
+        intercept = pm.Normal(
+            "intercept", mu=np.log(_mean_expr), sigma=config["sigma_intercept"]
+        )
+        beta = pm.ZeroSumNormal("beta", sigma=config["sigma_beta"], dims="haplotypes")
+        beta_male = pm.Normal("beta_male", sigma=config["sigma_male"])
+        beta_DO_wave = pm.ZeroSumNormal(
+            "beta_DO_wave", sigma=config["sigma_wave"], dims="DO_waves"
+        )
 
-        # per-diplotype effects:
-        sigma_nu = 0.1  # expect small diplotype effects
+        # per-diplotype (non-additive) effects:
         nu_raw = pm.Normal("nu_raw", 0.0, 1.0, shape=Ng.shape[1])
-        nu = pm.Deterministic("nu", sigma_nu * (Ng @ nu_raw))
+        nu = pm.Deterministic("nu", config["sigma_nu"] * (Ng @ nu_raw))
 
-        log_disp = pm.Normal("log_disp", mu=np.log(0.01), sigma=2)
+        log_disp = pm.Normal(
+            "log_disp",
+            mu=np.log(config["disp_prior_median"]),
+            sigma=config["sigma_log_disp"],
+        )
         mu = pm.Deterministic(
             "mu",
             (

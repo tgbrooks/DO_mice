@@ -26,8 +26,6 @@ parser.add_argument("--class_counts", help="processed/{tissue}/class_counts.parq
 parser.add_argument("--outfile", help=".nc output file")
 parser.add_argument("--gene_ids_file", help="file with one gene id per line")
 parser.add_argument("--cores", type=int, default=4)
-parser.add_argument("--chains", type=int, default=4)
-parser.add_argument("--draws", type=int, default=1000)
 parser.add_argument("--config", default=None, help="JSON dict overriding DEFAULTS")
 args = parser.parse_args()
 
@@ -39,6 +37,8 @@ print(f"Running on {len(gene_ids)} genes (gene_ids={gene_ids[:5]}...")
 
 config = yaml.load(open("config.yaml"), Loader=yaml.Loader)
 HAPLOTYPES = config["haplotypes"].split(",")
+MODELS = config["models"]
+SAMPLING = MODELS["sampling"]["ase"]
 
 effective_lengths = pl.read_parquet(
     f"processed/{TISSUE}/effective_lengths.by_gene.parquet"
@@ -69,8 +69,10 @@ for gene_id in gene_ids:
             raise SkippedGene(f"{SKIPPED_PREFIX}no reads")
         gene_class_counts = class_counts[gene_id]
         median_expr = np.median(gene_class_counts.counts.sum(axis=1))
-        if median_expr < 50:
-            raise SkippedGene(f"{SKIPPED_PREFIX}median expression {median_expr} < 50")
+        if median_expr < MODELS["min_median_reads"]:
+            raise SkippedGene(
+                f"{SKIPPED_PREFIX}median expression {median_expr} < {MODELS['min_median_reads']}"
+            )
         gene_data = prepare_gene_data(
             gene_id,
             gene_class_counts,
@@ -78,20 +80,24 @@ for gene_id in gene_ids:
             effective_lengths.filter(gene_id=gene_id).select(
                 "mouse_id", "haplotype", "effective_length"
             ),
-            config=dict(min_genotype_confidence=0.9),
+            config=dict(min_genotype_confidence=MODELS["min_genotype_confidence"]),
         )
+        n_het = int((gene_data.sign != 0).sum())
+        if n_het < MODELS["min_n_het"]:
+            raise ValueError(f"Only {n_het} heterozygous mice")
         with make_joint_model(gene_data, CONFIG):
             idata = pm.sample(
-                args.draws,
+                SAMPLING["draws"],
                 cores=args.cores,
-                chains=args.chains,
-                random_seed=100,
+                chains=SAMPLING["chains"],
+                random_seed=SAMPLING["seed"],
                 nuts_sampler="nutpie",
                 quiet=quiet,
-                target_accept=CONFIG["target_accept"],
+                target_accept=SAMPLING["target_accept"],
             )
         idata.posterior.attrs["joint_config"] = json.dumps(CONFIG)
-        idata.posterior.attrs["draws"] = args.draws
+        idata.posterior.attrs["sampling"] = json.dumps(SAMPLING)
+        idata.posterior.attrs["draws"] = SAMPLING["draws"]
         idata.posterior.attrs["runtime_s"] = time.time() - start
         results[gene_id] = idata
     except Exception as e:

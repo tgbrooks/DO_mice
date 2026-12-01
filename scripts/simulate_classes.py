@@ -43,29 +43,16 @@ ENSMUSG00000057649
 """.strip().splitlines()
     ]
 
+pipeline_config = yaml.load(open("config.yaml"), Loader=yaml.Loader)
+# Simulation parameters: config.yaml, simulated_classes
 config: dict[str, Any] = dict(
-    seed=1,
+    seed=pipeline_config["simulated_classes"]["seed"],
     gene_ids=gene_ids,
-    # These values estimated from "Adipose" tissue 250 mouse run
-    sigma_u_zero_frac=0.4,
-    log_sigma_u_mean=-2.1,
-    log_sigma_u_std=0.7,
-    sigma_gamma_zero_frac=0.6,
-    log_sigma_gamma_mean=-2.9,
-    log_sigma_gamma_std=0.9,
-    # Parameters not estimated from real data
-    beta_frac_zero=0.33,
-    beta_std=0.25,
-    buffering_frac=0.5,
-    buffering_factor_lo=0.0,
-    buffering_factor_hi=0.5,
-    sex_effect_std=0.1,
-    DO_wave_effect_std=0.05,
+    **pipeline_config["simulated_classes"]["parameters"],
 )
 
 rng = np.random.default_rng(config["seed"])
 
-pipeline_config = yaml.load(open("config.yaml"), Loader=yaml.Loader)
 HAPLOTYPES = pipeline_config["haplotypes"].split(",")
 n_haps = len(HAPLOTYPES)
 
@@ -177,7 +164,7 @@ def simulate_gene(gene_id, id_array):
         genotypes,
         gene_effective_lengths,
         config=dict(
-            min_genotype_confidence=0.9,
+            min_genotype_confidence=pipeline_config["models"]["min_genotype_confidence"],
             drop_all_zeros=True,
         ),
     )

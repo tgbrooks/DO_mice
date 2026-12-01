@@ -14,7 +14,7 @@ READ_LENGTH = 101
 FRAGMENT_LENGTHS = [150, 200, 250, 300, 350, 400]
 SKIP_POSITIONS = 10
 fasta = (
-    pb.scan_fasta("gbrs_ref/v116/all_haps.cdna.fa")
+    pb.scan_fasta(snakemake.input.fasta)
     .filter(pl.col("name").str.ends_with(haplotype))
     .collect()
 ).with_columns(
@@ -24,7 +24,7 @@ fasta = (
 # Find just the 'basic' transcripts
 basic_annot = (
     pb.scan_gtf(
-        "/project/itmatlab/genomes/mouse/GRCm39/Ensembl.v105/Mus_musculus.GRCm39.105.gtf.gz",
+        snakemake.input.gtf,
         attr_fields=["gene_id", "transcript_id", "tag"],
     )
     .filter(

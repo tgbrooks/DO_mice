@@ -986,13 +986,14 @@ def _(
 
 @app.cell(hide_code=True)
 def _(
-    HAPLOTYPES,
-    HAPLOTYPE_COLORS,
-    OUTLIER_MOUSE_IDS,
     allele_unique,
+    config,
     gene_selector,
     genotypes,
+    HAPLOTYPE_COLORS,
+    HAPLOTYPES,
     lp,
+    OUTLIER_MOUSE_IDS,
     pl,
     size_factors,
 ):
@@ -1004,7 +1005,7 @@ def _(
             "mouse_id",
         ).filter(
             ~pl.col("mouse_id").is_in(OUTLIER_MOUSE_IDS),
-            pl.col("genotype_confidence") > 0.9,
+            pl.col("genotype_confidence") > config["models"]["min_genotype_confidence"],
         )
         max_expr = au.select(
             max=(pl.col("total_reads") / pl.col("size_factor")).max()

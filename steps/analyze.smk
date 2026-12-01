@@ -37,13 +37,14 @@ rule compute_size_factors:
         "Rscript scripts/compute_size_factors.R {input.counts} {input.effective_lengths} {output.outfile} {output.out_normfile}"
 
 checkpoint chunk_chromosomes:
-    """ Break each chromosome into 100-gene chunks """
+    """ Break each chromosome into chunks of genes (config: models: genes_per_chunk) """
     input:
         annot = "gbrs_ref/v116/reference.gtf.gz",
     output:
         outdir = directory('processed/{tissue_real}/chromosome_chunks')
     params:
         chromosomes = config['chromosomes'],
+        genes_per_chunk = config['models']['genes_per_chunk'],
     run:
         import pathlib
         import polars as pl
@@ -54,7 +55,7 @@ checkpoint chunk_chromosomes:
         for ((chrom,), chrom_data) in annot.group_by("chrom"):
             if chrom not in params.chromosomes:
                 continue
-            for i,chunk in enumerate(chrom_data.iter_slices(n_rows=100)):
+            for i,chunk in enumerate(chrom_data.iter_slices(n_rows=params.genes_per_chunk)):
                 chunk.select('gene_id').write_csv(outdir / f"{chrom}.{i}.genes.txt")
 
 def get_all_model_chunk_results(dir):

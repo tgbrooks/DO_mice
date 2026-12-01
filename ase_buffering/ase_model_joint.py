@@ -42,8 +42,6 @@ DEFAULTS = dict(
     sigma_gamma_prior_sd=0.5,  # HalfNormal scale for sigma_gamma
     sigma_u_prior_sd=0.5,  # HalfNormal scale for sigma_u
     sigma_log_total_reads=1.0,
-    min_n_het=50,  # fail genes with fewer heterozygous mice than this
-    target_accept=0.9,  # 0.8 gave noticeably worse R-hat / ESS on simulated data
 )
 
 
@@ -83,8 +81,6 @@ def _nb_potential(counts: np.ndarray, alpha: np.ndarray, mu):
 def make_joint_model(d: GeneData, config: dict) -> pm.Model:
     config = {**DEFAULTS, **config}
     i_het = np.nonzero(d.sign != 0)[0]
-    if len(i_het) < config["min_n_het"]:
-        raise ValueError(f"Only {len(i_het)} heterozygous mice")
 
     # Orthonormal basis of the non-additive pair directions (P_G is a projection)
     w, V = np.linalg.eigh(d.P_G)

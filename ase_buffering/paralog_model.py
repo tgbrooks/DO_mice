@@ -41,7 +41,6 @@ DEFAULTS = dict(
     sigma_theta=1.0,  # other-locus effects
     sigma_male=1.0,
     sigma_wave=0.5,
-    target_accept=0.9,
 )
 
 
