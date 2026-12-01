@@ -11,17 +11,24 @@ binomial regression on its own locus and on the other gene's locus:
                + log(exp(b_{h1}) + exp(b_{h2}))      own locus (h1, h2 = own diplotype)
                + (theta_{a1} + theta_{a2}) / 2       other gene's locus (a1, a2)
 
-Each pair is fitted twice, once with each gene as the response. For A -> B:
-    theta of B's fit    effect of A's locus on B
-    b of A's fit        beta_A, A's locus' effect on A itself (cis)
-Both come from unique reads only: with all reads, A's counts would include reads shared
-with B, so any effect of A's locus on B would also show in A's own effect, correlating
-theta and beta_A by construction. b also absorbs differences between haplotypes in
-how many unique reads they produce, which act like noise in beta_A.
+The own locus is allelic: the two alleles' transcripts add up. The other locus is a free
+additive term on the log scale, so that it can show any shape of effect.
 
-For a homozygous mouse, log B changes by theta_h and log A by about b_h (of A's fit), so
-theta = kappa * beta_A makes kappa the elasticity of B with respect to A (kappa < 0:
-compensation).
+Each pair is fitted twice, once with each gene as the response, on the same mice. For
+A -> B, theta of B's fit is the effect of A's locus on B. A's own effect comes from A's
+fit: both from unique reads only, since with all reads, A's counts would include reads
+shared with B, which would make A's own effect mirror its effect on B by construction.
+
+Comparing like with like: if B responds to A's expression with elasticity kappa, the
+term for A's locus in log B is kappa * log(exp(b_{a1}) + exp(b_{a2})) (b of A's fit),
+which is not of theta's additive form. theta then estimates kappa times the additive
+projection of A's own term, not kappa * b. So A's fit also reports z_cis: the additive
+projection (least squares over the fit's mice, adjusting for the other covariates) of
+its own term onto (z_{a1} + z_{a2}) / 2, which is on theta's scale. Projection is
+linear, so under this hypothesis theta = kappa * z_A exactly, whatever the shape of A's
+own effects (z ~ b for small effects; they differ when an allele's effect is large).
+Then theta = kappa * z_A: kappa is the elasticity of B with respect to A (kappa < 0:
+compensation), and the residual of that fit tests whether a single kappa explains theta.
 """
 
 import numpy as np
@@ -36,6 +43,43 @@ DEFAULTS = dict(
     sigma_wave=0.5,
     target_accept=0.9,
 )
+
+
+def additive_projection(
+    hap_own1: np.ndarray,
+    hap_own2: np.ndarray,
+    hap_other1: np.ndarray,
+    hap_other2: np.ndarray,
+    male: np.ndarray,
+    wave: np.ndarray,
+    n_haplotypes: int,
+    n_waves: int,
+) -> np.ndarray:
+    """
+    Matrix M (n_haplotypes x n_mice): M @ x is the own-locus additive effect z (sums to
+    zero) in the least-squares fit of x ~ intercept + (z_{h1} + z_{h2}) / 2 + the other
+    locus' additive effect + sex + wave over the mice, i.e. the model's design with theta.
+    """
+    n = len(hap_own1)
+    rows = np.arange(n)
+
+    def dosage(h1, h2):
+        X = np.zeros((n, n_haplotypes))
+        np.add.at(X, (rows, h1), 0.5)
+        np.add.at(X, (rows, h2), 0.5)
+        return X
+
+    X = np.column_stack([
+        np.ones(n),
+        dosage(hap_own1, hap_own2),
+        dosage(hap_other1, hap_other2),
+        male,
+        np.eye(n_waves)[wave],
+    ])
+    # Minimum-norm least squares; the own-locus coefficients are determined up to a
+    # common shift (aliased with the intercept), removed by centring.
+    M = np.linalg.pinv(X)[1 : 1 + n_haplotypes]
+    return M - M.mean(axis=0, keepdims=True)
 
 
 def make_paralog_model(
@@ -67,10 +111,16 @@ def make_paralog_model(
         beta_male = pm.Normal("beta_male", sigma=config["sigma_male"])
         beta_wave = pm.ZeroSumNormal("beta_wave", sigma=config["sigma_wave"], dims="waves")
         log_disp = pm.Normal("log_disp", mu=np.log(0.05), sigma=2)
+        own_term = pt.logaddexp(beta_cis[hap_own1], beta_cis[hap_own2])
+        # own effect on theta's (additive) scale; see the module docstring
+        M = additive_projection(
+            hap_own1, hap_own2, hap_other1, hap_other2, male, wave, len(haplotypes), len(waves)
+        )
+        pm.Deterministic("z_cis", pt.dot(M, own_term), dims="haplotypes")
         log_mu = (
             intercept
             + np.log(size_factor)
-            + pt.logaddexp(beta_cis[hap_own1], beta_cis[hap_own2])
+            + own_term
             + (theta[hap_other1] + theta[hap_other2]) / 2
             + beta_male * male
             + beta_wave[wave]
@@ -94,8 +144,8 @@ def _convergence(post, var):
 
 
 def summarize_paralog_model(idata) -> dict:
-    """theta (other locus) and beta_cis (own locus) with their posterior covariances,
-    the covariate terms, and QC."""
+    """theta (other locus), beta_cis (own locus, allelic) and z_cis (own locus,
+    additive projection) with their posterior covariances, the covariate terms, and QC."""
     post = idata.posterior
     post = post.to_dataset() if hasattr(post, "to_dataset") else post
     stats = idata.sample_stats
@@ -108,11 +158,14 @@ def summarize_paralog_model(idata) -> dict:
 
     theta = draws("theta")
     beta_cis = draws("beta_cis")
+    z_cis = draws("z_cis")
     return dict(
         theta=theta.mean(axis=1).tolist(),
         cov_theta=np.cov(theta).tolist(),
         beta_cis=beta_cis.mean(axis=1).tolist(),
         cov_beta_cis=np.cov(beta_cis).tolist(),
+        z_cis=z_cis.mean(axis=1).tolist(),
+        cov_z_cis=np.cov(z_cis).tolist(),
         intercept=float(post["intercept"].mean()),
         beta_male=float(post["beta_male"].mean()),
         beta_wave=post["beta_wave"].mean(("chain", "draw")).values.tolist(),
@@ -125,6 +178,7 @@ def summarize_paralog_model(idata) -> dict:
             n_divergences=int(stats["diverging"].sum()),
             theta=_convergence(post, "theta"),
             beta_cis=_convergence(post, "beta_cis"),
+            z_cis=_convergence(post, "z_cis"),
             log_disp=_convergence(post, "log_disp"),
         ),
     )

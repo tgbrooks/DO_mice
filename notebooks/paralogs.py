@@ -53,7 +53,9 @@ def _(mo):
     + \log\left(e^{b_{h_1}} + e^{b_{h_2}}\right) + \tfrac{1}{2}\left(\theta_{a_1} + \theta_{a_2}\right)
     $$
 
-    with $h_1 h_2$ B's diplotype and $a_1 a_2$ A's. Each pair is fitted twice, once with each gene as the response, which gives both directions. For **A → B**: $\theta$ (from B's fit) is the effect of A's locus on B, and $\beta_A$ is A's locus' effect on A itself, the own-locus term $b$ of A's fit. Both come from unique reads, so reads A shares with B cannot make A's own effect mirror its effect on B. They are compared by $\theta = \kappa \beta_A$ (Deming-type regression): $\kappa$ is the elasticity of B with respect to A, $\kappa < 0$ means B goes down when A goes up (compensation), $\kappa = 0$ no relation.
+    with $h_1 h_2$ B's diplotype and $a_1 a_2$ A's. The own locus is allelic (the two alleles' transcripts add up); the other locus is a free additive term, so it can take any shape. Each pair is fitted twice, once with each gene as the response, on the same mice, which gives both directions. For **A → B**, $\theta$ (from B's fit) is the effect of A's locus on B. A's own effect comes from A's fit. Both use unique reads, so reads A shares with B cannot make A's own effect mirror its effect on B.
+
+    If B responds to A's expression with elasticity $\kappa$, A's locus adds $\kappa \log(e^{b_{a_1}} + e^{b_{a_2}})$ to $\log \mu_B$ ($b$ of A's fit), which is not of $\theta$'s additive form. So A's own effect is put on $\theta$'s scale first: $\beta_A$ is the additive projection of A's fitted own-locus term, the $z$ of the least-squares fit $\log(e^{b_{a_1}} + e^{b_{a_2}}) \approx \tfrac{1}{2}(z_{a_1} + z_{a_2})$ + B's locus + covariates over the pair's mice (`z_cis`). Projection is linear, so under the hypothesis $\theta = \kappa \beta_A$ exactly, whatever the shape of A's own effects ($\beta_A \approx b$ when effects are small; they differ when an allele's effect is large). They are compared by $\theta = \kappa \beta_A$ (Deming-type regression): $\kappa$ is the elasticity of B with respect to A, $\kappa < 0$ means B goes down when A goes up (compensation), $\kappa = 0$ no relation. The goodness of fit tests whether one $\kappa$ explains all of $\theta$: a significant $\theta$ that is not proportional to $\beta_A$ is not compensation.
 
     Null pairs are random gene pairs, matched in expression to A and B, on different autosomes and not paralogs, analysed in exactly the same way: their $\kappa$ distribution is what to compare the paralogs' against.
     """)
@@ -97,7 +99,7 @@ def _(gene_annot, paralog_results_all, pl):
             n_divergences_b=_fb.struct.field("n_divergences"),
             max_rhat_theta=_fb.struct.field("theta").struct.field("max_rhat"),
             n_divergences_a=_fa.struct.field("n_divergences"),
-            max_rhat_beta_a=_fa.struct.field("beta_cis").struct.field("max_rhat"),
+            max_rhat_beta_a=_fa.struct.field("z_cis").struct.field("max_rhat"),
         )
         .join(gene_annot.select(gene_a="gene_id", gene_name_a="gene_name", chrom_a="chrom"), "gene_a", how="left")
         .join(gene_annot.select(gene_b="gene_id", gene_name_b="gene_name", chrom_b="chrom"), "gene_b", how="left")
@@ -153,7 +155,7 @@ def _(lp, mo, paralog_results, pl, stats):
     _k_null = _inf.filter(pair_type="null")["kappa"].to_numpy()
     _mw = stats.mannwhitneyu(_k_par, _k_null) if len(_k_par) and len(_k_null) else None
     mo.vstack([
-        mo.md("## Summary\n*Informative*: A's own genetic effects are clear ($p < 10^{-6}$), so $\\kappa$ is estimable. *Converged*: at most 10 divergences and $\\hat R(\\theta) < 1.01$."),
+        mo.md("## Summary\n*Informative*: A's own genetic effects are clear ($p < 10^{-6}$), so $\\kappa$ is estimable. *Converged*: in both fits, at most 10 divergences and $\\hat R < 1.01$ for $\\theta$ (B's fit) and $\\beta_A$ (A's fit)."),
         _summary,
         f"Paralog vs null kappa (informative pairs), Mann-Whitney p = {_mw.pvalue:.3g}" if _mw else "",
         lp.ggplot(_inf, lp.aes("kappa", fill="pair_type"))
@@ -294,6 +296,7 @@ def _(gene_annot, mo, pair, reverse_pair):
         return (
             f"{_names.get(gene, gene)}'s fit: {d['n_mice']} mice, {d['n_divergences']} divergences, "
             f"max R-hat theta {d['theta']['max_rhat']:.3f}, own locus {d['beta_cis']['max_rhat']:.3f}"
+            f" (additive {d['z_cis']['max_rhat']:.3f})"
         )
 
     _a, _b = pair["gene_a"], pair["gene_b"]
@@ -384,12 +387,18 @@ def _(HAPLOTYPES, TISSUE, fit_a_data, fit_a_means, fit_b_data, fit_b_means, np, 
 
         own_b, theta_ab, resid_own_b, resid_theta_ab = terms(fit_b_means, df["y_b"].to_numpy(), b, a)
         own_a, _theta_ba, resid_own_a, _ = terms(fit_a_means, df["y_a"].to_numpy(), a, b)
+        # A's own effect on the additive scale (beta_A = z of A's fit), placed at the
+        # allelic term's mean over mice, and what kappa * beta_A predicts for B
+        additive_a = (fit_a_means["z_cis"][a[0]] + fit_a_means["z_cis"][a[1]]) / 2
+        kappa = (pair.get("compensation") or {}).get("kappa", np.nan)
         return df.with_columns(
-            # A's fit: A's unique reads vs A's own locus (beta_A)
+            # A's fit: A's unique reads vs A's own locus
             fitted_own_a=own_a,
+            fitted_additive_a=additive_a - additive_a.mean() + own_a.mean(),
             resid_own_a=resid_own_a,
             # B's fit: B's unique reads vs A's locus (theta) and vs B's own locus
             fitted_theta=theta_ab,
+            fitted_kappa=kappa * additive_a - np.mean(kappa * additive_a) + theta_ab.mean(),
             resid_theta=resid_theta_ab,
             fitted_own_b=own_b,
             resid_own_b=resid_own_b,
@@ -406,7 +415,7 @@ def _(lp, mo, pair, pair_mice, pl):
         max_per_group = 15
         # x: A's diplotype, ordered by A's own fitted effect
         order = pair_mice.group_by("diplotype_a").agg(
-            pl.col("fitted_own_a").first(), pl.col("fitted_theta").first()
+            pl.col("fitted_own_a", "fitted_additive_a", "fitted_theta", "fitted_kappa").first()
         )
         x = lp.as_discrete("diplotype_a", order_by="fitted_own_a", order=1)
         # keep the plot readable: at most max_per_group random mice per diplotype
@@ -417,15 +426,17 @@ def _(lp, mo, pair, pair_mice, pl):
             lp.ggplot(pts, lp.aes(x, "resid_own_a"))
             + lp.geom_jitter(width=0.25, height=0, alpha=0.5, tooltips=lp.layer_tooltips(["mouse_id", "diplotype_a", "diplotype_b", "y_a"]))
             + lp.geom_crossbar(lp.aes(x, y="fitted_own_a", ymin="fitted_own_a", ymax="fitted_own_a"), data=order, color="red", inherit_aes=False)
+            + lp.geom_point(lp.aes(x, y="fitted_additive_a"), data=order, color="blue", shape=18, size=4, inherit_aes=False)
             + lp.labs(x="", y="partial residual, log A",
-                      title=f"A's locus → A ({pair['gene_a']}): unique reads with B's locus and covariates removed; red = log(e^beta_A1 + e^beta_A2)")
+                      title=f"A's locus → A ({pair['gene_a']}): red = fitted log(e^b_a1 + e^b_a2); blue = its additive projection (beta_a1 + beta_a2) / 2")
         )
         bottom = (
             lp.ggplot(pts, lp.aes(x, "resid_theta"))
             + lp.geom_jitter(width=0.25, height=0, alpha=0.5, tooltips=lp.layer_tooltips(["mouse_id", "diplotype_a", "diplotype_b", "y_b"]))
             + lp.geom_crossbar(lp.aes(x, y="fitted_theta", ymin="fitted_theta", ymax="fitted_theta"), data=order, color="red", inherit_aes=False)
+            + lp.geom_point(lp.aes(x, y="fitted_kappa"), data=order, color="blue", shape=18, size=4, inherit_aes=False)
             + lp.labs(x="A diplotype (ordered by A's own effect)", y="partial residual, log B",
-                      title=f"A's locus → B ({pair['gene_b']}): unique reads with B's locus and covariates removed; red = (theta_a1 + theta_a2) / 2")
+                      title=f"A's locus → B ({pair['gene_b']}): red = fitted (theta_a1 + theta_a2) / 2; blue = kappa * (beta_a1 + beta_a2) / 2")
         )
         return lp.gggrid([top, bottom], ncol=1) + lp.ggsize(1100, 750)
 
@@ -433,8 +444,9 @@ def _(lp, mo, pair, pair_mice, pl):
         mo.md(
             "Per-mouse data of the two fits, against **A's diplotype** (ordered by A's own fitted effect, so A's expression rises left to right). "
             "Each panel shows a gene's unique reads, the models' response, as $\\log((y+0.5)/\\text{size factor})$ minus the fitted intercept, sex, wave and the term for the locus not on the x-axis, with the fitted term for A's locus in red. "
-            "Top: A (A's fit): A's own effect, $\\beta_A$. Bottom: B (B's fit): A's effect on B, $\\theta$. "
-            "Compensation shows as the bottom panel falling where the top rises. At most 15 random mice per diplotype are drawn."
+            "Top: A (A's fit): A's own (allelic) effect in red, and in blue its additive projection $\\beta_A$, which is what $\\theta$ is compared with. "
+            "Bottom: B (B's fit): A's effect on B, $\\theta$, in red, and in blue what a single elasticity predicts, $\\kappa \\beta_A$; where red and blue disagree, $\\theta$ is not proportional to A's own effect (the goodness of fit). "
+            "Compensation shows as the bottom panel falling where the top rises. Vertical offsets of the blue marks are arbitrary (absorbed by the intercept). At most 15 random mice per diplotype are drawn."
         ),
         _(),
     ])
@@ -491,12 +503,16 @@ def _(HAPLOTYPES, HAPLOTYPE_COLORS, lp, mo, np, pair, pl):
             + lp.geom_hline(yintercept=0, color="grey") + lp.geom_vline(xintercept=0, color="grey")
             + lp.scale_color_manual(values=HAPLOTYPE_COLORS, breaks=HAPLOTYPES)
             + lp.coord_fixed() + lp.xlim(-lim, lim) + lp.ylim(-lim, lim)
-            + lp.labs(x="beta_A: A's locus → A (A's unique reads)", y="theta: A's locus → B",
+            + lp.labs(x="beta_A: A's locus → A (A's unique reads, additive scale)", y="theta: A's locus → B",
                       title=f"kappa = {c['kappa']:.2f} ({c['kappa_lo']:.2f} to {c['kappa_hi']:.2f})",
                       color="haplotype", linetype="")
             + lp.ggsize(750, 600)
         )
-        effects = ["beta_a", "theta", "beta_b"]
+        df = df.with_columns(
+            beta_a_allelic=pl.Series(pair["beta_a_allelic"]),
+            beta_a_allelic_se=pl.Series(se(pair["cov_beta_a_allelic"])),
+        )
+        effects = ["beta_a", "theta", "beta_a_allelic", "beta_b"]
         if pair.get("beta_a_total") is not None:
             # A's effects from the total-counts model (all reads), for comparison
             df = df.with_columns(
@@ -516,14 +532,16 @@ def _(HAPLOTYPES, HAPLOTYPE_COLORS, lp, mo, np, pair, pl):
             + lp.geom_hline(yintercept=0, color="grey")
             + lp.scale_color_manual(values=HAPLOTYPE_COLORS, breaks=HAPLOTYPES)
             + lp.guides(color="none")
-            + lp.labs(x="haplotype", y="effect (log scale, sums to zero)",
-                      title="beta_a: A's locus → A;  theta: A's locus → B;  beta_b: B's locus → B (nuisance);  beta_a_total: total model, all of A's reads (comparison only)")
+            + lp.labs(x="haplotype", y="effect (log scale, sums to zero)")
             + lp.ggsize(1300, 380)
         )
         return [scatter, bars]
 
     mo.vstack([
-        mo.md("Haplotype effects, with 95% intervals. The fit $\\theta = \\kappa \\beta_A$ accounts for the covariance between haplotypes' estimates, so the line need not pass through the points; its intercept is 0. Dotted: what full compensation ($\\kappa = -1$) would look like."),
+        mo.md("Haplotype effects, with 95% intervals. $\\beta_A$ is on the additive scale, like $\\theta$ (see the top). The fit $\\theta = \\kappa \\beta_A$ accounts for the covariance between haplotypes' estimates, so the line need not pass through the points; its intercept is 0. Dotted: what full compensation ($\\kappa = -1$) would look like. "
+               "Panels below: `beta_a`, A's locus → A on the additive scale (compared with $\\theta$); `theta`, A's locus → B; "
+               "`beta_a_allelic`, the allelic $b$ of A's fit that `beta_a` is projected from; `beta_b`, B's locus → B (additive; a nuisance term); "
+               "`beta_a_total`, the total-counts model's allelic effects from all of A's reads, to compare with `beta_a_allelic`."),
         *_(),
     ])
     return

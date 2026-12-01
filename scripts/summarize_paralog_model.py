@@ -2,18 +2,22 @@
 Summarize the paralog compensation fits of one chunk into a JSON list, two entries per
 pair, one per direction (A = locus gene, B = response gene):
     theta, cov_theta       effect of A's locus on B (B's fit)
-    beta_a, cov_beta_a     A's locus' effect on A itself: own-locus term of A's fit, from
-                           A's unique reads (like theta, so reads A shares with B cannot
-                           couple the two)
-    beta_b, cov_beta_b     B's own-locus term (B's fit)
+    beta_a, cov_beta_a     A's locus' effect on A itself, on theta's (additive) scale: the
+                           additive projection z_cis of the own-locus term of A's fit,
+                           from A's unique reads (like theta, so reads A shares with B
+                           cannot couple the two). See ase_buffering/paralog_model.py
+    beta_a_allelic         the allelic own-locus effects b of A's fit (log of each
+                           allele's expression), from which beta_a is projected
+    beta_b, beta_b_allelic the same for B's own locus (B's fit; nuisance)
     compensation           theta = kappa * beta_a by Deming-type regression: kappa (the
                            elasticity of B w.r.t. A; < 0 = compensation) with a profile
                            interval, the likelihood-ratio test of kappa = 0, and the
                            goodness of fit of a single kappa
     theta_test             chi2 test of theta = 0 (any effect of A's locus on B)
     beta_a_test            chi2 test of beta_a = 0 (strength of A's own genetic effects)
-    beta_a_total           A's effects from the total-counts model (all of A's reads),
-                           for comparison only (null if A has no total-model fit)
+    beta_a_total           A's allelic effects from the total-counts model (all of A's
+                           reads), for comparison with beta_a_allelic only (null if A
+                           has no total-model fit)
 """
 
 import argparse
@@ -97,7 +101,7 @@ for pair in chunk.to_dicts():
             results.append(out)
             continue
         theta, V_theta = np.array(fit_b["theta"]), np.array(fit_b["cov_theta"])
-        beta_a, V_a = np.array(fit_a["beta_cis"]), np.array(fit_a["cov_beta_cis"])
+        beta_a, V_a = np.array(fit_a["z_cis"]), np.array(fit_a["cov_z_cis"])
         dem = covariance_deming_regression(beta_a, theta, V_a, V_theta, grid=KAPPA_GRID)
         theta_test = chi2_test(theta, V_theta)
         # Q at kappa = 0 is theta' V_theta^+ theta: profile likelihood ratio for kappa = 0
@@ -107,10 +111,14 @@ for pair in chunk.to_dicts():
             error="none",
             theta=fit_b["theta"],
             cov_theta=fit_b["cov_theta"],
-            beta_a=fit_a["beta_cis"],
-            cov_beta_a=fit_a["cov_beta_cis"],
-            beta_b=fit_b["beta_cis"],
-            cov_beta_b=fit_b["cov_beta_cis"],
+            beta_a=fit_a["z_cis"],
+            cov_beta_a=fit_a["cov_z_cis"],
+            beta_a_allelic=fit_a["beta_cis"],
+            cov_beta_a_allelic=fit_a["cov_beta_cis"],
+            beta_b=fit_b["z_cis"],
+            cov_beta_b=fit_b["cov_z_cis"],
+            beta_b_allelic=fit_b["beta_cis"],
+            cov_beta_b_allelic=fit_b["cov_beta_cis"],
             theta_test=theta_test,
             beta_a_test=chi2_test(beta_a, V_a),
             compensation=dict(

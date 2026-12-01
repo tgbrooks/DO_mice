@@ -3,7 +3,8 @@ Paralog compensation: does a genetic effect on gene A's expression move its para
 in the opposite direction? For paralog pairs on different autosomes, each gene's unique
 reads are modelled on its own locus and the other gene's locus (scripts/
 run_paralog_model.py); for each direction A -> B, the effect of A's locus on B is
-compared with A's locus' effect on A (both from unique reads). Matched random gene
+compared with A's locus' effect on A (both from unique reads; A's effect projected onto
+the same additive scale), giving the elasticity kappa and a goodness-of-fit test. Matched random gene
 pairs ("null" pairs) are analysed the same way. See util/paralogs.py and
 ase_buffering/paralog_model.py.
 
