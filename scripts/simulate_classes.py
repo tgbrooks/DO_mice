@@ -13,9 +13,9 @@ import polars_bio as pb
 import scipy.linalg
 import scipy.sparse
 import formulaic
-from util.compat_classes import CompatClassesDf, get_gene_class_counts
+from util.compat_classes import CompatClassesDf, get_gene_class_counts, load_class_counts
 from util.compressed_emase import load_compressed_emase, Emase, write_compressed_emase
-from ase_buffering.ase_model_2steps import prepare_gene_data
+from ase_buffering.gene_data import prepare_gene_data
 
 
 parser = argparse.ArgumentParser("simulate read class counts data")
@@ -68,7 +68,6 @@ rng = np.random.default_rng(config["seed"])
 pipeline_config = yaml.load(open("config.yaml"), Loader=yaml.Loader)
 HAPLOTYPES = pipeline_config["haplotypes"].split(",")
 n_haps = len(HAPLOTYPES)
-OUTLIER_MOUSE_IDS = pipeline_config["outlier_ids"][TISSUE]
 
 # --------------------------------------------------------------------------------
 # Utility functions
@@ -116,7 +115,6 @@ tx_annot = (
     .collect()
 )
 
-allele_unique = pl.read_parquet(f"processed/{TISSUE}/allele_unique_reads.parquet")
 genotypes = pl.read_parquet("processed/genotypes.parquet").select(
     "gene_id",
     "mouse_id",
@@ -132,8 +130,6 @@ all_pheno = (
     )
 )
 n_DO_waves = all_pheno["DOwave"].n_unique()
-
-mouse_ids = sorted(allele_unique["mouse_id"].unique())
 
 # --------------------------------------------------------------------------------
 # Load model results
@@ -157,14 +153,10 @@ total_fits = buffering_res_all.select(
 # Load class count data for all mice + genes
 # --------------------------------------------------------------------------------
 
-all_compatibility_classes = {}
-for mouse_id in mouse_ids:
-    if mouse_id in OUTLIER_MOUSE_IDS:
-        continue
-    all_compatibility_classes[mouse_id] = load_compressed_emase(
-        f"processed/{TISSUE}/gbrs/{mouse_id}.compressed.h5",
-        [f"h{i}" for i in range(len(HAPLOTYPES))],
-    )
+# The reference tissue's mice (outliers already excluded) and their reads' classes
+real_class_counts = load_class_counts(
+    f"processed/{TISSUE}/class_counts.parquet", gene_ids, HAPLOTYPES
+)
 
 
 # --------------------------------------------------------------------------------
@@ -173,11 +165,7 @@ for mouse_id in mouse_ids:
 
 
 def simulate_gene(gene_id, id_array):
-    gene_class_counts: CompatClassesDf = get_gene_class_counts(
-        gene_id,
-        tx_annot,
-        all_compatibility_classes,
-    )
+    gene_class_counts: CompatClassesDf = real_class_counts[gene_id]
     gene_effective_lengths = effective_lengths.filter(gene_id=gene_id).select(
         "mouse_id", "haplotype", "effective_length"
     )

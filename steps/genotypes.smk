@@ -2,9 +2,9 @@
 
 The genotypes are distributed as an .RData file holding a `genoprobs` list with
 one 3-D array per chromosome (mice x 8 founders x markers), mice labelled like
-`DO021` as in GEO. They are turned into the per-gene diplotype calls that
-`gbrs quantify` accepts, so expression can be quantified against the known
-genome of each mouse instead of one reconstructed from the RNA-seq itself.
+`DO021` as in GEO. They are turned into per-gene diplotype calls (in GBRS's
+genotype file format) and combined into processed/genotypes.parquet, which the
+models use.
 
     geno/genoprobs.RData                    downloaded
     geno/genotyped_mice.txt                 mouse IDs present in the file
@@ -107,7 +107,7 @@ rule genoprobs_to_gbrs:
 
     Each gene is called from the markers spanning it (one flanking marker on
     each side plus those within it) as a homozygous or heterozygous diplotype
-    (e.g. `AA`, `CF`) in the format `gbrs quantify -G` expects. The confidence
+    (e.g. `AA`, `CF`) in GBRS's genotype file format. The confidence
     of each call, reflecting both disagreement between those markers and their
     own uncertainty, goes to a separate file.
     """

@@ -86,7 +86,7 @@ def get_chunk_file(wildcards):
 rule run_ase_model:
     """ Fit the joint ASE model (ase_buffering/ase_model_joint.py); saves the samples """
     input:
-        allele_unique_reads = "processed/{tissue}/allele_unique_reads.parquet",
+        class_counts = "processed/{tissue}/class_counts.parquet",
         effective_lengths = "processed/{tissue}/effective_lengths.by_gene.parquet",
         genotypes = "processed/genotypes.parquet",
         gene_list = get_chunk_file
@@ -96,7 +96,7 @@ rule run_ase_model:
     resources:
         mem_mb=32_000
     shell:
-        "python scripts/run_ase_model_joint.py --tissue {wildcards.tissue} --outfile {output} --gene_ids_file {input.gene_list}"
+        "python scripts/run_ase_model_joint.py --tissue {wildcards.tissue} --class_counts {input.class_counts} --outfile {output} --gene_ids_file {input.gene_list}"
 
 rule summarize_ase_model:
     """ Per-gene beta, cov_beta, QC values and convergence from the ASE samples """
@@ -113,7 +113,7 @@ rule summarize_ase_model:
 rule run_total_model:
     """ Compute model of total counts """
     input:
-        allele_unique_reads = "processed/{tissue}/allele_unique_reads.parquet",
+        class_counts = "processed/{tissue}/class_counts.parquet",
         size_factors = "processed/{tissue}/size_factors.txt",
         phenotypes = "phenotypes.csv.gz",
         effective_lengths = "processed/{tissue}/effective_lengths.by_gene.parquet",
@@ -124,12 +124,14 @@ rule run_total_model:
     resources:
         mem_mb=24_000
     shell:
-        "python scripts/run_total_model.py --tissue {wildcards.tissue} --outfile {output} --gene_ids_file {input.gene_list}"
+        "python scripts/run_total_model.py --tissue {wildcards.tissue} --class_counts {input.class_counts} --outfile {output} --gene_ids_file {input.gene_list}"
 
 
 rule run_buffering_model:
     """ Combine ASE and total models to model buffering"""
     input:
+        class_counts = "processed/{tissue}/class_counts.parquet",
+        effective_lengths = "processed/{tissue}/effective_lengths.by_gene.parquet",
         ase = "processed/{tissue}/buffering/{chromosome}.{chunk_num}.ase_model_joint.json",
         total = "processed/{tissue}/buffering/{chromosome}.{chunk_num}.total_model.nc",
         gene_list = get_chunk_file,
@@ -138,7 +140,7 @@ rule run_buffering_model:
     resources:
         mem_mb = 24_000,
     shell:
-        "python scripts/run_buffering_model.py --tissue {wildcards.tissue} --outfile {output} --gene_ids_file {input.gene_list} --ase {input.ase} --total {input.total}"
+        "python scripts/run_buffering_model.py --tissue {wildcards.tissue} --class_counts {input.class_counts} --outfile {output} --gene_ids_file {input.gene_list} --ase {input.ase} --total {input.total}"
 
 rule collect_buffering_results:
     input:
@@ -165,38 +167,6 @@ rule compute_coverage:
         mem_mb = 48_000,
     shell:
         "python scripts/compute_coverage.py --R1 {input.R1} --R2 {input.R2} --emase {input.emase} --out {output}"
-
-rule gather_fragment_lengths:
-    """ Fragment length distribution of all samples from Salmon """
-    input:
-        salmon_dir = lambda w: expand(
-            "processed/{{tissue}}/salmon/{mouse}/",
-            mouse=MICE[w.tissue],
-        ),
-    output:
-        out = "processed/{tissue}/frag_dist.txt",
-    run:
-        import polars as pl
-        import numpy as np
-        import gzip
-        import pathlib
-        temp = []
-        for sdir in input.salmon_dir:
-            sdir = pathlib.Path(sdir)
-            mouse_id = sdir.name
-            flen = pl.read_csv(sdir / "libParams/flenDist.txt", separator="\t", has_header=False).to_numpy()[0]
-            pos = np.arange(len(flen))
-            mean = np.sum(pos * flen) / flen.sum()
-            cc = np.cumsum(flen)
-            median = np.searchsorted(cc, flen.sum()/2)
-            var = np.sum((pos - mean)**2 * flen) / flen.sum()
-            temp.append({
-                "mouse_id": mouse_id,
-                "frag_len_mean": float(mean),
-                "frag_len_median": int(median),
-                "frag_len_sd": float(np.sqrt(var)),
-            })
-        pl.DataFrame(temp).write_csv(output.out, separator="\t")
 
 rule salmon:
     """ Run salmon on the 8x founders transcriptome reference - to get effective lengths of transcripts """

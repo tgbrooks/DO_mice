@@ -32,13 +32,6 @@ def gbrs_file(key: str) -> str:
     return os.path.join(GBRS_DIR, GBRS[key])
 
 
-BOWTIE_INDEX = os.path.join(GBRS_DIR, GBRS["bowtie_index"])
-BOWTIE_INDEX_FILES = [
-    f"{BOWTIE_INDEX}.{part}.{GBRS['bowtie_index_ext']}"
-    for part in ("1", "2", "3", "4", "rev.1", "rev.2")
-]
-
-
 def _load_samples(tissue: str) -> list[dict]:
     """Read one tissue's sample table, or return [] if it hasn't been made yet."""
     path = f"{SAMPLES_DIR}/{tissue}.tsv"
@@ -65,8 +58,6 @@ SAMPLE_ROWS: dict[str, list[dict]] = {t: _load_samples(t) for t in TISSUES}
 RUN_PAIRED: dict[str, bool] = {}
 # (tissue, mouse) -> list of run accessions, in table order.
 MOUSE_RUNS: dict[tuple[str, str], list[str]] = {}
-# mouse -> row, for per-mouse metadata (sex, DO generation) shared across tissues.
-MOUSE_META: dict[str, dict] = {}
 
 for _tissue, _rows in SAMPLE_ROWS.items():
     for _row in _rows:
@@ -76,7 +67,6 @@ for _tissue, _rows in SAMPLE_ROWS.items():
             continue
         RUN_PAIRED[_run] = _row["layout"].strip().upper() == "PAIRED"
         MOUSE_RUNS.setdefault((_tissue, _mouse), []).append(_run)
-        MOUSE_META.setdefault(_mouse, _row)
 
 
 def _genotyped_mice() -> set[str] | None:
@@ -146,32 +136,6 @@ def read_ends(tissue: str, mouse: str) -> list[str]:
     return ["R1", "R2"] if is_paired(tissue, mouse) else ["SE"]
 
 
-def transition_prob_file(mouse: str) -> str:
-    """Transition-probability file for a mouse's DO generation and sex.
-
-    Only used by `gbrs reconstruct`. Per-mouse `generation` / `sex` columns in
-    the sample table win over the config defaults.
-    """
-    meta = MOUSE_META.get(mouse, {})
-    generation = (meta.get("generation") or "").strip() or GBRS["default_generation"]
-    sex = (meta.get("sex") or "").strip() or GBRS["default_sex"]
-    sex = "F" if sex.upper().startswith("F") else "M"
-    name = GBRS["transition_prob"].format(generation=generation, sex=sex)
-    return os.path.join(GBRS_DIR, name)
-
-
-def genotype_file(tissue: str, mouse: str) -> str:
-    """The genotype calls used for the diploid quantification of a mouse."""
-    source = GBRS["genotype_source"]
-    if source == "downloaded":
-        return f"geno/gbrs_genotypes/{mouse}.genotypes.tsv"
-    if source == "reconstructed":
-        return f"processed/{tissue}/gbrs/{mouse}.genotypes.tsv"
-    raise ValueError(
-        f"gbrs: genotype_source must be 'downloaded' or 'reconstructed', not {source!r}"
-    )
-
-
 wildcard_constraints:
     # SRA/ENA/DDBJ run accessions, e.g. SRR1234567. The trailing digits keep this
     # from also matching the paired FASTQ suffixes (_1 / _2).
@@ -184,7 +148,5 @@ wildcard_constraints:
     # read-level simulation); simulated_classes writes its compressed.h5 directly
     aligned_tissue = '|'.join([*TISSUES, "simulated_reads"]),
     end = r"R1|R2|SE",
-    # GBRS quantification modes (multi-way across founders, or diploid).
-    mode = r"multiway|diploid",
     haplotype = '|'.join(HAP_LIST),
     nonref_haplotype = "A|C|D|E|F|G|H", # not B, the reference hap

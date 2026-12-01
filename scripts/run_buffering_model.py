@@ -1,37 +1,39 @@
-import polars as pl
-import polars_bio as pb
-import numpy as np
-import arviz as az
+"""
+Buffering of each gene: the ASE model's haplotype effects (summarize_ase_model_joint.py)
+against the total-counts model's (run_total_model.py), by Deming-type regression
+(beta_total = lambda * beta_ASE). Also records the plug-in quantities of the ASE model's
+gene data (alpha, info, q_hat) for checks on simulated data.
+"""
 
 import argparse
-import time
-import yaml
 import json
+import time
 
-from util.compressed_emase import load_compressed_emase
-from util.compat_classes import get_gene_class_counts
+import arviz as az
+import numpy as np
+import polars as pl
+import yaml
+
+from util.compat_classes import class_counts_mouse_ids, load_class_counts
 from util.netcdf import load_result
 from ase_buffering.total_counts_model import summarize_total_model
 from ase_buffering.covariance_deming_regression import covariance_deming_regression
-from ase_buffering.ase_model_2steps import prepare_gene_data
+from ase_buffering.gene_data import prepare_gene_data
 
 
-parser = argparse.ArgumentParser("Run the models on the given genes")
+parser = argparse.ArgumentParser("Buffering from the ASE and total-counts models")
 parser.add_argument("--tissue", help="which tissue to use")
+parser.add_argument("--class_counts", help="processed/{tissue}/class_counts.parquet")
 parser.add_argument(
-    "--ase", help="joint ASE model summary JSON (scripts/summarize_ase_model_joint.py)"
+    "--ase", help="ASE model summary JSON (scripts/summarize_ase_model_joint.py)"
 )
-parser.add_argument("--total", help="file with results from total model")
-parser.add_argument("--outfile", help="which file to write json output to")
+parser.add_argument("--total", help=".nc file of the total model (run_total_model.py)")
+parser.add_argument("--outfile", help="parquet output file")
 parser.add_argument("--gene_ids_file", help="file with one gene id per line")
-parser.add_argument("--cores", type=int, help="how many cores to use", default=4)
-parser.add_argument("--chains", type=int, help="how many chains to make", default=4)
 args = parser.parse_args()
 
 TISSUE = args.tissue
 OUTFILE = args.outfile
-CORES = args.cores
-CHAINS = args.chains
 ASE_FILE = args.ase
 TOTAL_FILE = args.total
 
@@ -40,34 +42,10 @@ print(f"Running on {len(gene_ids)} genes (gene_ids={gene_ids[:5]}...")
 
 config = yaml.load(open("config.yaml"), Loader=yaml.Loader)
 HAPLOTYPES = config["haplotypes"].split(",")
-HAP_TO_HAPNUM = {hap: i for i, hap in enumerate(HAPLOTYPES)}
-SEX_TO_NUM = {"F": 0, "M": 1}
-OUTLIER_MOUSE_IDS = config["outlier_ids"][TISSUE]
 
-size_factors = pl.read_csv(f"processed/{TISSUE}/size_factors.txt", separator="\t")
 effective_lengths = pl.read_parquet(
     f"processed/{TISSUE}/effective_lengths.by_gene.parquet"
 )
-
-gene_annot = (
-    pb.scan_gtf(
-        "gbrs_ref/v116/reference.gtf.gz",
-        attr_fields=["gene_id", "gene_name", "gene_biotype"],
-    )
-    .filter(pl.col("type") == "gene")
-    .collect()
-)
-
-tx_annot = (
-    pb.scan_gtf(
-        "gbrs_ref/v116/reference.gtf.gz",
-        attr_fields=["gene_id", "transcript_id"],
-    )
-    .filter(pl.col("type") == "transcript")
-    .collect()
-)
-
-allele_unique = pl.read_parquet(f"processed/{TISSUE}/allele_unique_reads.parquet")
 genotypes = pl.read_parquet("processed/genotypes.parquet").select(
     "gene_id",
     "mouse_id",
@@ -75,19 +53,9 @@ genotypes = pl.read_parquet("processed/genotypes.parquet").select(
     diplotype="genotype",
 )
 
-
-all_pheno = pl.read_csv("phenotypes.csv.gz").rename({"mouse.id": "mouse_id"})
-
-mouse_ids = sorted(allele_unique["mouse_id"].unique())
-
-all_compatibility_classes = {}
-for mouse_id in mouse_ids:
-    if mouse_id in OUTLIER_MOUSE_IDS:
-        continue
-    all_compatibility_classes[mouse_id] = load_compressed_emase(
-        f"processed/{TISSUE}/gbrs/{mouse_id}.compressed.h5",
-        [f"h{i}" for i in range(len(HAPLOTYPES))],
-    )
+# The tissue's mice (outliers already excluded) and their reads' classes
+mouse_ids = class_counts_mouse_ids(args.class_counts)
+class_counts = load_class_counts(args.class_counts, gene_ids, HAPLOTYPES)
 
 with open(ASE_FILE) as f:
     ase_results = {g["gene_id"]: g for g in json.load(f)}
@@ -98,11 +66,10 @@ for gene_id in gene_ids:
     try:
         _gene_start = time.time()
         print(f"Modelling {gene_id}", flush=True)
-        gene_class_counts = get_gene_class_counts(
-            gene_id,
-            tx_annot,
-            all_compatibility_classes,
-        )
+        if gene_id not in class_counts:
+            print(f"Skipping {gene_id} - no reads")
+            continue
+        gene_class_counts = class_counts[gene_id]
         gene_effective_lengths = effective_lengths.filter(gene_id=gene_id).select(
             "mouse_id", "haplotype", "effective_length"
         )

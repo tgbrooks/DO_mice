@@ -4,33 +4,21 @@ __generated_with = "0.23.15"
 app = marimo.App(width="medium")
 
 with app.setup:
-    import polars as pl
-    import polars_bio as pb
     import numpy as np
-    import scipy.sparse
-    import scipy.optimize
-    import scipy.stats
-    import pymc as pm
-    import arviz as az
-    import time
-    import xarray as xr
-
+    import polars as pl
     import yaml
 
-    from util.compressed_emase import load_compressed_emase
-    from util.compat_classes import get_gene_class_counts, get_gene_totals, sparse_any
-    from ase_buffering.ase_model import make_ase_model, summarize_read_classes, summarize_bias_rates, estimate_class_proportions, estimate_class_alpha
-    from ase_buffering.ase_model_2steps import make_stage1_model, make_stage2_model, prepare_gene_data, stage1_likelihood
-    from ase_buffering.total_counts_model import make_total_model
+    from util.compat_classes import load_class_counts
+    from ase_buffering.gene_data import estimate_class_alpha, prepare_gene_data
+
+    TISSUE = "Adipose"
 
 
 @app.cell
 def _():
     config = yaml.load(open("config.yaml"), Loader=yaml.Loader)
     HAPLOTYPES = config["haplotypes"].split(",")
-    HAP_TO_HAPNUM = {hap: i for i, hap in enumerate(HAPLOTYPES)}
-    SEX_TO_NUM = {"F": 0, "M": 1}
-    return HAPLOTYPES, config
+    return (HAPLOTYPES,)
 
 
 @app.cell
@@ -43,87 +31,25 @@ def _():
 
 @app.cell
 def _():
-    size_factors = pl.read_csv("processed/Adipose/size_factors.txt", separator="\t")
-    return
-
-
-@app.cell
-def _():
     effective_lengths = pl.read_parquet(
-        f"processed/Adipose/effective_lengths.by_gene.parquet"
+        f"processed/{TISSUE}/effective_lengths.by_gene.parquet"
     )
-    return (effective_lengths,)
-
-
-@app.cell
-def _(config):
-    OUTLIER_MOUSE_IDS = config["outlier_ids"]
-    return (OUTLIER_MOUSE_IDS,)
-
-
-@app.cell
-def _():
-    gene_annot = (
-        pb.scan_gtf(
-            "gbrs_ref/v116/reference.gtf.gz",
-            attr_fields=["gene_id", "gene_name", "gene_biotype"],
-        )
-        .filter(pl.col("type") == "gene")
-        .collect()
-    )
-    return
-
-
-@app.cell
-def _():
-    tx_annot = (
-        pb.scan_gtf(
-            "gbrs_ref/v116/reference.gtf.gz",
-            attr_fields=["gene_id", "transcript_id"],
-        )
-        .filter(pl.col("type") == "transcript")
-        .collect()
-    )
-    return (tx_annot,)
-
-
-@app.cell
-def _():
-    genotypes = pl.read_parquet("processed/genotypes.parquet")
-    allele_unique = pl.read_parquet("processed/Adipose/allele_unique_reads.parquet")
-    return allele_unique, genotypes
-
-
-@app.cell
-def _(genotypes):
-    genotypes2 = genotypes.select(
+    genotypes = pl.read_parquet("processed/genotypes.parquet").select(
         "gene_id",
         "mouse_id",
         "genotype_confidence",
         diplotype="genotype",
     )
-
-    return (genotypes2,)
-
-
-@app.cell
-def _(allele_unique):
-    mouse_ids = sorted(allele_unique["mouse_id"].unique())
-    return (mouse_ids,)
+    return effective_lengths, genotypes
 
 
 @app.cell
-def _(HAPLOTYPES, OUTLIER_MOUSE_IDS, mouse_ids):
-    # Load ALL the read compatibility data form all the mice
-    all_compatibility_classes = {}
-    for mouse_id in mouse_ids:
-        if mouse_id in OUTLIER_MOUSE_IDS:
-            continue
-        all_compatibility_classes[mouse_id] = load_compressed_emase(
-            f"processed/Adipose/gbrs/{mouse_id}.compressed.h5",
-            [f"h{i}" for i in range(len(HAPLOTYPES))],
-        )
-    return (all_compatibility_classes,)
+def _(HAPLOTYPES, gene_ids):
+    # The tissue's mice (outliers excluded) and their reads' classes, as the ASE model uses
+    class_counts = load_class_counts(
+        f"processed/{TISSUE}/class_counts.parquet", gene_ids, HAPLOTYPES
+    )
+    return (class_counts,)
 
 
 @app.cell(hide_code=True)
@@ -132,7 +58,7 @@ def _(mo):
     # Dispersion fitting
 
     Dispersion is given by $\alpha$ parameter such that: $var = \mu + \mu^2/\alpha$ (note: inverse of dispersion parameter used in some situations like DESeq2).
-    We fit $\alpha$ as a function of $p$, the proportion of reads coming from a given class, by IRLS.
+    We fit $\alpha$ as a function of $p$, the proportion of reads coming from a given class, by IRLS (`estimate_class_alpha` in `ase_buffering/gene_data.py`); the ASE model takes the fitted $\alpha$ as fixed.
     """)
     return
 
@@ -180,9 +106,7 @@ def _(alpha_fit_by_sample_df, lp, mo):
 @app.cell
 def _(HAPLOTYPES, gene_ids, get_gene_data_cached):
     def fit_alphas(gene_id):
-        gene_data, gene_class_counts = get_gene_data_cached(gene_id)
-        hap1, hap2 = gene_data.hap1, gene_data.hap2
-        _q_hat = estimate_class_proportions(gene_data.counts, hap1, hap2, len(HAPLOTYPES))
+        gene_data = get_gene_data_cached(gene_id)
         alpha_fit, class_variance_df = estimate_class_alpha(gene_data)
 
         T = gene_data.counts.sum(axis=1).mean()
@@ -232,7 +156,6 @@ def _(HAPLOTYPES, gene_ids, get_gene_data_cached):
 @app.cell
 def _():
     gene_ids = [x.strip() for x in """
-    ENSMUST00000078676
     ENSMUSG00000030738
     ENSMUSG00000041037
     ENSMUSG00000008575
@@ -262,56 +185,20 @@ def _():
 
 
 @app.cell
-def _(all_compatibility_classes, mo, tx_annot):
-    @mo.cache
-    def get_gene_class_counts_cached(gene_id):
-        return get_gene_class_counts(gene_id, tx_annot, all_compatibility_classes)
-
-    return (get_gene_class_counts_cached,)
-
-
-@app.cell
-def _(effective_lengths, genotypes2, get_gene_class_counts_cached, mo):
+def _(class_counts, effective_lengths, genotypes, mo):
     @mo.cache
     def get_gene_data_cached(gene_id):
-        gene_class_counts =  get_gene_class_counts_cached(
-                gene_id
-        )
-        gene_effective_lengths = effective_lengths.filter(gene_id=gene_id).select(
-            "mouse_id", "haplotype", "effective_length"
-        )
-        gene_data = prepare_gene_data(
+        return prepare_gene_data(
             gene_id,
-            gene_class_counts,
-            genotypes2,
-            gene_effective_lengths,
-            config=dict(
-                min_genotype_confidence = 0.9,
-            )
+            class_counts[gene_id],
+            genotypes,
+            effective_lengths.filter(gene_id=gene_id).select(
+                "mouse_id", "haplotype", "effective_length"
+            ),
+            config=dict(min_genotype_confidence=0.9),
         )
-    
-        return gene_data, gene_class_counts
 
     return (get_gene_data_cached,)
-
-
-@app.cell
-def _(HAPLOTYPES):
-    def diplotypes_to_hapnums(diplotypes):
-        HAP_TO_HAPNUM = {hap:i for i,hap in enumerate(HAPLOTYPES)}
-        hapnums = diplotypes.select(
-            hap1=pl.col("diplotype").str.slice(0,1).replace_strict(HAP_TO_HAPNUM),
-            hap2=pl.col("diplotype").str.slice(1,1).replace_strict(HAP_TO_HAPNUM),
-        )
-        return hapnums['hap1'].to_numpy(), hapnums['hap2'].to_numpy()
-
-    return
-
-
-@app.cell(disabled=True)
-def _(idata_ase):
-    summary = az.summary(idata_ase)
-    return
 
 
 if __name__ == "__main__":

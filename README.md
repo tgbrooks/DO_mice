@@ -1,19 +1,24 @@
-# DO mouse GBRS pipeline
+# Allele-specific expression and buffering in DO mice
 
-A Snakemake pipeline that quantifies allele-specific expression in Diversity
-Outbred (DO) mice with [GBRS](https://github.com/churchill-lab/gbrs) (Churchill
-lab), using the mice's own array-based genotypes rather than genomes
-reconstructed from the RNA-seq.
+A Snakemake pipeline that measures allele-specific expression (ASE) in Diversity
+Outbred (DO) mice, using the mice's own array-based genotypes, and asks how much of
+each gene's cis-acting genetic variation reaches its total expression (buffering) and
+whether a gene's genetic variation is compensated by its paralogs.
 
 The steps are:
 
 1. Resolve a GEO series into a table of mice and SRA runs, and download the
    FASTQs from the SRA (`steps/download.smk`).
 2. Download founder haplotype probabilities (`genoprobs`) from Dryad and convert
-   them into the per-gene diplotype calls GBRS accepts (`steps/genotypes.smk`).
-3. Align to the 8-way pooled transcriptome with bowtie, build EMASE matrices,
-   and quantify expression per founder haplotype and against each mouse's own
-   diploid genome (`steps/gbrs.smk`).
+   them into per-gene diplotype calls (`steps/genotypes.smk`).
+3. Build the 8 founders' transcriptomes from the Ensembl v116 strain assemblies
+   (`steps/prepare_reference.smk`), align to them with bowtie and collapse the
+   alignments into read classes with EMASE/GBRS (`gbrs compress`), then gather each
+   gene's read-class counts over all mice (`steps/gbrs.smk`).
+4. Model ASE (`ase_buffering/ase_model_joint.py`), total expression
+   (`ase_buffering/total_counts_model.py`) and buffering (`steps/analyze.smk`), and
+   paralog compensation (`steps/paralogs.smk`). Simulations at the level of read
+   classes check the models (`steps/simulate_classes.smk`).
 
 One tissue is one GEO series. Because the tissues come from the same DO cohort,
 genotypes are downloaded and converted once per mouse (under `geno/`) and reused
@@ -53,34 +58,14 @@ apptainer build --bind /tmp/fips_off:/proc/sys/crypto/fips_enabled images/liftof
 
 Bind any paths the jobs need with `--singularity-args "-B /your/path"`.
 
-### GBRS reference files
+### Reference files
 
-GBRS needs precomputed reference data for the DO founder strains: the bowtie
-index of the 8-way pooled transcriptome, the EMASE transcript metadata, gene
-positions, and the genome grid. These are published as the GBRS supporting-files
-bundle, [Zenodo 10.5281/zenodo.8289936](https://zenodo.org/records/8289936).
-
-If the bundle is already unpacked somewhere (e.g. a shared copy on the cluster),
-point `gbrs: data_dir:` in `config.yaml` at it and nothing is downloaded.
-Otherwise set `gbrs: url:` to the bundle's `.tar.gz` (check the Zenodo record for
-the current file name) and the `download_gbrs_reference` rule fetches and unpacks
-it. The file names within the directory are all configurable, since they differ
-between bundle versions; the defaults match the current release:
-
-| Config key           | Default                                  | Used by                     |
-| -------------------- | ---------------------------------------- | --------------------------- |
-| `bowtie_index`       | `bowtie.transcriptome`                   | alignment                   |
-| `transcript_info`    | `emase.fullTranscripts.info`             | `emase bam2emase`           |
-| `gene2transcripts`   | `emase.gene2transcripts.tsv`             | `gbrs quantify`             |
-| `transcript_lengths` | `emase.pooled.fullTranscripts.info`      | `gbrs quantify`             |
-| `gene_pos`           | `ref.gene_pos.ordered_ensBuild_105.npz`  | genotype conversion         |
-| `genome_grid`        | `ref.genome_grid.GRCm39.tsv`             | genotype conversion         |
-| `emissions`          | `gbrs_emissions_all_tissues.avecs.npz`   | `gbrs reconstruct` (opt-in) |
-| `transition_prob`    | `transition_probabilities/tranprob.DO.G{generation}.{sex}.npz` | `gbrs reconstruct` (opt-in) |
-
-`gbrs reconstruct`, `interpolate`, and `plot` also read `ref.fa.fai` (and
-`founder.hexcolor.info` for plotting) from the same directory via the
-`GBRS_DATA` environment variable, which the rules set for you.
+The founder transcriptomes, bowtie index and annotation are built from Ensembl v116
+(`steps/prepare_reference.smk`). One file comes from the GBRS supporting-files
+bundle, [Zenodo 10.5281/zenodo.8289936](https://zenodo.org/records/8289936): the
+genome grid (`gbrs: genome_grid:`), used for marker positions when converting the
+genotypes. If it is already on disk, point `gbrs: data_dir:` in `config.yaml` at its
+directory; otherwise `download_gbrs_genome_grid` fetches it from `gbrs: url:`.
 
 ### Sample tables
 
@@ -101,8 +86,7 @@ mouse_id  geo_sample  experiment  run       layout  sex  generation
 DO021     GSM8244001  SRX24455001 SRR28921001 PAIRED  F    23
 ```
 
-`sex` and `generation` are optional; they are used only to pick the transition
-probability file when the optional reconstruction step is enabled. If GEO is
+`sex` and `generation` are optional and not used by the pipeline. If GEO is
 unreachable, pass `--srp SRP...` to work from the SRA study alone (mouse IDs are
 then taken from the ENA sample titles). Mice whose ID cannot be found are
 reported and skipped.
@@ -123,8 +107,8 @@ The pipeline:
    `scripts/export_genoprobs.R` (base R only — the array margins are identified
    from the dimnames, so the mice/founders/markers order does not have to match);
 3. converts each mouse to `geno/gbrs_genotypes/{mouse}.genotypes.tsv` with
-   `scripts/genoprobs_to_gbrs.py`, the `#Gene_ID<TAB>Diplotype` format that
-   `gbrs quantify -G` expects.
+   `scripts/genoprobs_to_gbrs.py` (in GBRS's `#Gene_ID<TAB>Diplotype` format), and
+   combines all mice's calls into `processed/genotypes.parquet`.
 
 The conversion places each gene by its coordinates in
 `gbrs_ref/v116/reference.gtf.gz` (every gene in it is called) and calls it from the markers spanning it: the nearest marker on
@@ -136,16 +120,11 @@ founders otherwise; the gene gets the most common call. Its confidence (in
 `processed/genotypes.parquet`) is the mean, over those markers, of the fraction
 of each marker's founder dosage that the call accounts for: 1 when all of them
 are certain of the call, lower when they disagree or are uncertain themselves.
-The cM positions in the GBRS gene position file are not used, since they do not
-line up with the genome grid's genetic map closely enough to find a gene's
-nearest markers. Marker positions come from the marker name when it encodes
+Marker positions come from the marker name when it encodes
 one (`1_3000000`), from the GBRS genome grid when the names match it, or from a
 map object in the `.RData` file; if none of those work the run stops with an
 explanation rather than guessing. Genes on chromosomes with no genotype data
-(typically Y and MT) are left out — the log says how many. (`gbrs quantify -G`
-reads only the first two columns of the genotype file, and would need the calls
-restricted to the genes of its gene-to-transcript file, which
-`--gene2transcripts` does.)
+(typically Y and MT) are left out — the log says how many.
 
 ## Running
 
@@ -196,43 +175,29 @@ it is slow but not a load on the SRA servers, and the prefetched `.sra` data is
 
 ### Outputs
 
-For each mouse, under `results/{tissue}/gbrs/`:
+Per mouse, under `processed/{tissue}/gbrs/`: `{mouse}.compressed.h5`, the read
+classes and their counts. Per tissue:
 
-- `{mouse}.multiway.genes.tpm` — expression apportioned across all 8 founders.
-- `{mouse}.diploid.genes.tpm` — expression against the mouse's own genotype,
-  with the called diplotype in the `notes` column. Isoform-level and expected
-  read count files are written alongside.
-- `{mouse}.compressed.h5` — the EMASE alignment matrix, kept so quantification
-  can be re-run without re-aligning.
-
-And per tissue, under `results/{tissue}/`:
-
-- `{tissue}.diploid.genes.tpm.tsv` — gene x mouse table of total TPM.
-- `{tissue}.diploid.genes.founder_tpm.tsv` — per-founder TPM in long form.
-
-### Optional: GBRS genome reconstruction
-
-Set `gbrs: run_reconstruct: true` to also run GBRS's own genome reconstruction
-from the RNA-seq (`gbrs reconstruct` → `interpolate` → `plot` → `export`), which
-adds a founder-mosaic PDF and a founder-dosage TSV per mouse. Comparing that
-mosaic against the array genotypes is a good check for sample mixups. Setting
-`gbrs: genotype_source: reconstructed` quantifies against those reconstructed
-genotypes instead of the downloaded ones; this needs the emission and transition
-probability files from the bundle, and the transition file must match each
-mouse's DO generation and sex (`default_generation` / `default_sex`, overridden
-per mouse by the sample table).
+- `processed/{tissue}/class_counts.parquet` — per gene, the read-class counts of
+  all the tissue's mice (outliers excluded), which the models read.
+- `processed/{tissue}/allele_unique_reads.parquet` — per gene and mouse, reads by
+  allele-specificity, a summary for inspection (and the size factors).
+- `results/{tissue}/buffering_full_results.parquet` — per gene, the ASE and total
+  models' haplotype effects and the buffering estimate (`notebooks/buffering.py`).
+- `results/{tissue}/paralog_results.parquet` — paralog compensation
+  (`notebooks/paralogs.py`).
 
 ## Notes and caveats
 
 - The Dryad genotype file, the Zenodo bundle, and GEO/SRA were not reachable from
   the environment this pipeline was written in, so the file-name and format
-  assumptions above (bundle contents, `genoprobs` layout, GEO sample titles) are
+  assumptions above (genome grid, `genoprobs` layout, GEO sample titles) are
   taken from the GBRS documentation and the dataset description. They are all
   configurable, and the scripts check their inputs and fail with a specific
   message rather than silently producing wrong calls — but expect to adjust a
   file name or two on the first run.
 - `bowtie` reports every best-stratum alignment (`-a --best --strata -v 3`), as
-  GBRS requires; the BAMs are large, so they are marked `temp()` and removed once
+  EMASE requires; the BAMs are large, so they are marked `temp()` and removed once
   converted to EMASE format.
 - Paired-end reads are aligned one end at a time and paired afterwards by
-  `emase get-common-alignments`, which is how GBRS handles pairing.
+  `emase get-common-alignments`, which is how EMASE/GBRS handle pairing.

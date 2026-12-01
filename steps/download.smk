@@ -1,4 +1,4 @@
-"""Downloading raw data: RNA-seq FASTQs from the SRA and the GBRS reference bundle.
+"""Downloading raw data: RNA-seq FASTQs from the SRA and the reference files (Ensembl genomes and annotation, the GBRS genome grid).
 
 Prefetching is kept separate from `fasterq-dump` on purpose: the download is
 rate-limited by the custom `sra_downloads` resource (a small pool, set in the
@@ -85,8 +85,8 @@ def mouse_run_fastqs(wildcards, end: str) -> list[str]:
 rule merge_fastq_paired:
     """Concatenate all of a mouse's paired-end runs into one R1/R2 pair.
 
-    A mouse can have more than one sequencing run; GBRS quantifies one sample at
-    a time, so the runs are pooled here.
+    A mouse can have more than one sequencing run; the runs are pooled here and
+    aligned as one sample.
     """
     input:
         r1 = lambda w: mouse_run_fastqs(w, "R1"),
@@ -115,54 +115,20 @@ rule merge_fastq_single:
         "cat {input} > {output}"
 
 
-rule download_gbrs_reference:
-    """Unpack the GBRS supporting-files bundle into the configured data dir.
-
-    Set `gbrs: url:` in config.yaml to a .tar.gz of the bundle (see the Zenodo
-    record linked in the README). If you already have the files on disk, point
-    `gbrs: data_dir:` at them instead and this rule never runs.
-    """
+rule download_gbrs_genome_grid:
+    """The genome grid of the GBRS supporting-files bundle (Zenodo 10.5281/zenodo.8289936),
+    for marker positions in scripts/genoprobs_to_gbrs.py. If the file is already on
+    disk, point `gbrs: data_dir:` at it and this rule never runs."""
     output:
-        BOWTIE_INDEX_FILES,
-        gbrs_file("transcript_info"),
-        gbrs_file("gene2transcripts"),
-        gbrs_file("transcript_lengths"),
-        gbrs_file("gene_pos"),
         gbrs_file("genome_grid"),
-        gbrs_file("emissions"),
     params:
         url = GBRS["url"],
-        dir = GBRS_DIR,
-        bowtie_index_tar = GBRS["bowtie_index_tar"],
-        trans_info = GBRS["transcript_info"],
-        gene2trans = GBRS["gene2transcripts"],
-        trans_length = GBRS["transcript_lengths"],
-        gene_pos = GBRS["gene_pos"],
-        genome_grid = GBRS["genome_grid"],
-        emissions = GBRS["emissions"],
+        name = GBRS["genome_grid"],
     resources:
-        runtime = '8h',
-    container:
-        "images/gbrs.sif"
+        runtime = '1h',
     shell:
         """
-        if [ "{params.url}" = "None" ]; then
-            echo "ERROR: the GBRS reference files are missing and no download URL is set." >&2
-            echo "Either point gbrs.data_dir in config.yaml at an existing copy of the" >&2
-            echo "supporting-files bundle, or set gbrs.url to a .tar.gz to download." >&2
-            exit 1
-        fi
-        mkdir -p {params.dir}
-        curl -L --fail --retry 3 -o {params.dir}/{params.trans_info} "{params.url}/files/{params.trans_info}"
-        curl -L --fail --retry 3 -o {params.dir}/{params.gene2trans} "{params.url}/files/{params.gene2trans}"
-        curl -L --fail --retry 3 -o {params.dir}/{params.trans_length} "{params.url}/files/{params.trans_length}"
-        curl -L --fail --retry 3 -o {params.dir}/{params.gene_pos} "{params.url}/files/{params.gene_pos}"
-        curl -L --fail --retry 3 -o {params.dir}/{params.genome_grid} "{params.url}/files/{params.genome_grid}"
-        curl -L --fail --retry 3 -o {params.dir}/{params.emissions} "{params.url}/files/{params.emissions}"
-
-        curl -L --fail --retry 3 -o {params.dir}/{params.bowtie_index_tar} "{params.url}/files/{params.bowtie_index_tar}"
-        cd {params.dir}
-        tar -xzf {params.bowtie_index_tar} --strip-components 1
+        curl -L --fail --retry 3 -o {output} "{params.url}/files/{params.name}"
         """
 
 def ensembl_genome_url(wildcards):

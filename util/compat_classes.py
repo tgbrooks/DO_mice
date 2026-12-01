@@ -14,15 +14,11 @@ class CompatClasses:
     haplotypes: list[str]  # n_haplotpyes - names of haplotypes (e.g., "A", "B", ...)
 
 
-def sparse_any(sparse_matrix, axis):
-    return (sparse_matrix != 0).sum(axis=axis) > 0
-
-
 @dataclass
 class CompatClassesDf:
     """All read compatibility data from one gene across all samples"""
 
-    compat: np.ndarray  # 8 x n_classes
+    compat: np.ndarray  # n_classes x n_haplotypes
     counts: np.ndarray  # n_samples x n_classes
     ids: list[str]  # n_samples ids list
     haplotypes: list[str]  # n_haplotypes
@@ -92,11 +88,11 @@ def extract_gene(emase, transcripts):
     # 8 x n_classes array of compatibility with this gene
     gene_compat = np.array(
         [
-            sparse_any(scipy.sparse.csr_array(compat[tx, :]), axis=0)
+            (scipy.sparse.csr_array(compat[tx, :]) != 0).sum(axis=0) > 0
             for compat in emase.haps.values()
         ]
     )
-    relevant_classes = sparse_any(gene_compat, axis=0)
+    relevant_classes = gene_compat.any(axis=0)
     final_compat = gene_compat[:, relevant_classes]
     counts = emase.count[relevant_classes]
     # note: classes arise from *transcripts* not genes and therefore could have identical gene compatibility
@@ -330,3 +326,42 @@ def get_all_gene_class_counts(
     by_gene = pl.concat(temp)
 
     return by_gene
+
+
+def class_counts_mouse_ids(path: str) -> list[str]:
+    """The mice of a class_counts.parquet (scripts/gather_class_counts.py), in the
+    order of its per-sample lists (the same for every gene)."""
+    first = pl.scan_parquet(path).select(pl.col("mouse_ids").first()).collect()
+    return [str(m) for m in first["mouse_ids"][0]]
+
+
+def load_class_counts(
+    path: str, gene_ids: list[str], haplotypes: list[str]
+) -> dict[str, CompatClassesDf]:
+    """
+    Class counts of the given genes from a class_counts.parquet (see
+    get_all_gene_class_counts), as get_gene_class_counts gives them from the
+    compressed.h5 files (classes may be in another order). Genes with no reads at all
+    are not in the file and so not in the result.
+
+    haplotypes: names of the haplotypes, in the order of the EMASE files' (the compat
+    columns)
+    """
+    df = (
+        pl.scan_parquet(path)
+        .filter(pl.col("gene_id").is_in(list(gene_ids)))
+        .select("gene_id", "mouse_ids", "count", "compat")
+        .collect()
+    )
+    out = {}
+    for row in df.iter_rows(named=True):
+        compat = np.asarray(row["compat"], dtype=bool)  # classes x haplotypes
+        if compat.shape[1] != len(haplotypes):
+            raise ValueError(f"{row['gene_id']}: {compat.shape[1]} haplotypes in {path}")
+        out[row["gene_id"]] = CompatClassesDf(
+            compat=compat,
+            counts=np.asarray(row["count"], dtype=float).T,  # samples x classes
+            ids=[str(m) for m in row["mouse_ids"]],
+            haplotypes=list(haplotypes),
+        )
+    return out

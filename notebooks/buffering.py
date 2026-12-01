@@ -1242,7 +1242,7 @@ def _(mo):
 def _(pb, pl):
     # Assess the differences in transcriptomes
     transcript_lengths = (
-        pb.scan_fasta("gbrs_ref/transcripts.fasta")
+        pb.scan_fasta("gbrs_ref/v116/all_haps.cdna.fa")
         .select(
             transcript_id=pl.col("name").str.split("_").list.get(0),
             haplotype=pl.col("name").str.split("_").list.get(1),

@@ -119,47 +119,16 @@ genotypes:
   ## "auto", "bp", or "Mbp". "auto" fails loudly when it cannot tell.
   marker_units: "auto"
 
-## GBRS reference data (the "supporting files" bundle, Zenodo 10.5281/zenodo.8289936).
+## GBRS supporting files (Zenodo 10.5281/zenodo.8289936): only the genome grid is
+## used, for marker positions when converting the genotypes (genoprobs_to_gbrs).
 gbrs:
-  ## Directory holding the unpacked bundle. If the files are already on disk
-  ## (e.g. a shared copy on the cluster), point this at them and leave `url`
-  ## null; nothing is downloaded.
+  ## Directory holding the file. If it is already on disk, point this at it; otherwise
+  ## it is downloaded from `url`.
   data_dir: "gbrs_ref"
-  ## Optional URL of a .tar.gz bundle to download into data_dir. Check the
-  ## Zenodo record for the current file name before setting this.
   url: https://zenodo.org/records/8289936
-
-  ## File names within data_dir.
-  bowtie_index: "bowtie.transcripts"
-  bowtie_index_tar: "bowtie_index.tar.gz"
-  ## Bowtie index extension: "ebwt" for a normal index, "ebwtl" for a large one.
-  bowtie_index_ext: "ebwt"
-  transcript_info: "emase.fullTranscripts.info"
-  gene2transcripts: "emase.gene2transcripts.tsv"
-  transcript_lengths: "emase.pooled.fullTranscripts.info"
-  gene_pos: "ref.gene_pos.ordered_ensBuild_105.npz"
   genome_grid: "ref.genome_grid.GRCm39.tsv"
-  emissions: "gbrs_emissions_all_tissues.avecs.npz"
-  ## Transition probabilities are per DO generation and sex. {generation} and
-  ## {sex} are filled in from the sample table when it has `generation` / `sex`
-  ## columns, otherwise from the defaults below. Only used by `reconstruct`.
-  transition_prob: "transition_probabilities/tranprob.DO.G{generation}.{sex}.npz"
-  default_generation: 20
-  default_sex: "F"
-
-  ## EMASE multiread model (1-4).
-  multiread_model: 4
   ## Threads for bowtie.
   align_threads: 8
-
-  ## By default the pipeline quantifies against the downloaded (array-based)
-  ## genotypes. Set to true to also run GBRS's own RNA-seq genome
-  ## reconstruction (reconstruct / interpolate / plot / export), which is
-  ## useful as a QC comparison against the array genotypes.
-  run_reconstruct: false
-  ## Which genotypes to use for the diploid quantification:
-  ## "downloaded" (from the .RData above) or "reconstructed" (from GBRS).
-  genotype_source: "downloaded"
 
 simulated_classes:
   n_chunks: 10

@@ -1,8 +1,11 @@
 """
-Joint allele-specific expression (ASE) model, one pass.
+Allele-specific expression (ASE) model.
 
-Same read-class layer (q) and count likelihood as stage 1 of the two-stage model, but
-each het mouse's allelic log-ratio is tied to the haplotype effects directly:
+Each mouse's reads of the gene fall into read classes (which haplotypes a read is
+compatible with). A het mouse's class counts are a mix of its two haplotypes' class
+proportions q, in the ratio p : 1 - p, with negative-binomial noise (plug-in dispersion
+alpha, ase_buffering/gene_data.py). Its allelic log-ratio is tied to the haplotype
+effects directly:
 
     eta_j  = sign_j * delta[pair_j] + u_j    (expression log-ratio, hap1 vs hap2)
     p_j    = sigmoid(eta_j + offset_j)       (hap1's share of the reads)
@@ -20,8 +23,9 @@ ones (range of P_G), so gamma never changes beta. gamma and u are non-centered: 
 pair (~7 mice) and each mouse informs its own deviation only weakly relative to the
 scales, which is the regime where non-centering samples well.
 
-The beta posterior (mean and covariance of the draws) is used directly; there is no
-handoff between stages. q, gamma, u and eta are for QC only.
+q is sampled around the no-imbalance estimate q_hat (softmax of log q_hat plus
+N(0, sigma_q) logits, the largest class of each haplotype pinned). The beta posterior
+(mean and covariance of the draws) is the result; q, gamma, u and eta are for QC only.
 """
 
 import numpy as np
@@ -29,7 +33,7 @@ import pymc as pm
 import arviz as az
 import pytensor.tensor as pt
 
-from ase_buffering.ase_model_2steps import GeneData, _make_q, _nb_potential
+from ase_buffering.gene_data import GeneData
 
 
 DEFAULTS = dict(
@@ -41,6 +45,39 @@ DEFAULTS = dict(
     min_n_het=50,  # fail genes with fewer heterozygous mice than this
     target_accept=0.9,  # 0.8 gave noticeably worse R-hat / ESS on simulated data
 )
+
+
+def _make_q(d: GeneData, config: dict):
+    """Class proportions q (haplotypes x classes), around q_hat."""
+    n_haps, n_classes = d.q_hat.shape
+    log_q_hat = np.log(d.q_hat)
+
+    # Pin the largest class of each haplotype (softmax invariance); tiny classes have
+    # one-sided likelihoods, so they are never centered.
+    pin_idx = np.argmax(d.est_hap_class_counts, axis=1)
+    pin = np.arange(n_classes)[None, :] == pin_idx[:, None]
+
+    q_logit_raw = pm.Normal(
+        "q_logit_raw", sigma=config["sigma_q"], dims=("haplotypes", "classes")
+    )
+    q_logit = pt.switch(pin, 0.0, q_logit_raw)
+    return pm.Deterministic(
+        "q",
+        pm.math.softmax(log_q_hat + q_logit, axis=1),
+        dims=("haplotypes", "classes"),
+    )
+
+
+def _nb_potential(counts: np.ndarray, alpha: np.ndarray, mu):
+    """Negative-binomial log-likelihood of the class counts, with fixed alpha."""
+    ll = (
+        pt.gammaln(counts + alpha)
+        - pt.gammaln(alpha)
+        - pt.gammaln(counts + 1)
+        + alpha * (pt.log(alpha) - pt.log(alpha + mu))
+        + counts * (pt.log(mu) - pt.log(alpha + mu))
+    )
+    pm.Potential("ll", pt.sum(ll))
 
 
 def make_joint_model(d: GeneData, config: dict) -> pm.Model:

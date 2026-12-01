@@ -1,5 +1,4 @@
 import traceback
-import h5py
 import xarray as xr
 
 
@@ -44,9 +43,3 @@ def load_result(path: str, gene_id: str, groups=None):
     if groups is not None:
         tree = xr.DataTree.from_dict({g: tree[g].to_dataset() for g in groups})
     return tree.load(), None
-
-
-def list_errors(path: str) -> dict:
-    with h5py.File(path, "r") as f:
-        failed = [g for g in f.keys() if "error" in f[g].keys()]
-    return {g: load_result(path, g)[1]["error"] for g in failed}

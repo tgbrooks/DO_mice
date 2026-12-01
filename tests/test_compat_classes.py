@@ -1,7 +1,8 @@
 """
 Tests of util/compat_classes.py: the all-genes-at-once class counts
 (get_all_gene_class_counts, used for class_counts.parquet) must agree with the
-gene-by-gene path the models use (get_gene_class_counts).
+gene-by-gene path from the compressed.h5 files (get_gene_class_counts), and reading the
+parquet back (load_class_counts, used by the models) must give the same.
 
 The synthetic EMASE data cover the delicate cases: read classes shared by several
 transcripts of a gene, a class compatible with different haplotypes through different
@@ -15,7 +16,12 @@ import pytest
 import scipy.sparse
 
 from util.compressed_emase import Emase
-from util.compat_classes import get_all_gene_class_counts, get_gene_class_counts
+from util.compat_classes import (
+    class_counts_mouse_ids,
+    get_all_gene_class_counts,
+    get_gene_class_counts,
+    load_class_counts,
+)
 
 HAPLOTYPES = list("ABCDEFGH")
 ALL = set(HAPLOTYPES)
@@ -160,3 +166,20 @@ def test_unique_counts(all_genes):
             key: {m: sum(COUNTS[m][c] for c in cls) for m in COUNTS}
             for key, cls in classes.items()
         }
+
+
+def test_load_class_counts(emases, all_genes, tmp_path):
+    """Round trip through the parquet file, as the models read it."""
+    path = str(tmp_path / "class_counts.parquet")
+    all_genes.write_parquet(path)
+    assert class_counts_mouse_ids(path) == sorted(COUNTS)
+    loaded = load_class_counts(path, ["g1", "g2", "g4"], HAPLOTYPES)
+    assert set(loaded) == {"g1", "g2"}  # g4 has no reads
+    for gene_id, got in loaded.items():
+        expected = get_gene_class_counts(gene_id, TX_ANNOT, emases)
+        assert got.haplotypes == HAPLOTYPES
+        assert got.compat.shape == expected.compat.shape  # classes x haplotypes
+        assert got.counts.shape == (len(COUNTS), got.compat.shape[0])
+        assert as_table(got.compat, got.counts.T, got.ids) == as_table(
+            expected.compat, expected.counts.T, expected.ids
+        )

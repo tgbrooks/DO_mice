@@ -16,13 +16,11 @@ def _():
     import scipy.stats
 
 
-    from util.compressed_emase import load_compressed_emase
-    from util.compat_classes import get_gene_class_counts, get_gene_totals
-    from ase_buffering.ase_model_2steps import prepare_gene_data
+    from util.compat_classes import load_class_counts
+    from ase_buffering.gene_data import prepare_gene_data
 
     return (
-        get_gene_class_counts,
-        load_compressed_emase,
+        load_class_counts,
         lp,
         mo,
         np,
@@ -262,57 +260,31 @@ def _(lp):
 @app.cell(disabled=True)
 def _(
     HAPLOTYPES,
-    OUTLIER_MOUSE_IDS,
     TISSUE,
-    allele_unique,
-    load_compressed_emase,
-):
-    # Load ALL the read compatibility data form all the mice
-    all_compatibility_classes = {}
-    for mouse_id in allele_unique['mouse_id'].unique():
-        if mouse_id in OUTLIER_MOUSE_IDS:
-            continue
-        all_compatibility_classes[mouse_id] = load_compressed_emase(
-            f"processed/{TISSUE}/gbrs/{mouse_id}.compressed.h5",
-            [f"h{i}" for i in range(len(HAPLOTYPES))],
-        )
-    return (all_compatibility_classes,)
-
-
-@app.cell(disabled=True)
-def _(
-    all_compatibility_classes,
     effective_lengths,
     genotypes,
-    get_gene_class_counts,
+    load_class_counts,
     prepare_gene_data,
     results,
-    tx_annot,
 ):
-    # Gene data objects:
+    # Gene data objects, as the ASE model sees them
     def _():
-        import tqdm
-        gene_data = {}
-        for gene_id in tqdm.tqdm(results['gene_id']):
-            gene_class_counts = get_gene_class_counts(
-                gene_id,
-                tx_annot,
-                all_compatibility_classes,
-            )
-            gene_effective_lengths = effective_lengths.filter(gene_id=gene_id).select(
-                "mouse_id", "haplotype", "effective_length"
-            )
-
-            gene_data[gene_id] = prepare_gene_data(
+        class_counts = load_class_counts(
+            f"processed/{TISSUE}/class_counts.parquet", list(results["gene_id"]), HAPLOTYPES
+        )
+        return {
+            gene_id: prepare_gene_data(
                 gene_id,
                 gene_class_counts,
                 genotypes,
-                gene_effective_lengths,
-                config=dict(
-                    min_genotype_confidence = 0.9,
-                )
+                effective_lengths.filter(gene_id=gene_id).select(
+                    "mouse_id", "haplotype", "effective_length"
+                ),
+                config=dict(min_genotype_confidence=0.9),
             )
-        return gene_data
+            for gene_id, gene_class_counts in class_counts.items()
+        }
+
     gene_datas = _()
     return
 

@@ -7,11 +7,10 @@ rule simulate_classes:
         gene_ids = "resources/simulated_gene_ids.txt",
         sf = f"processed/{SIM_REF_TISSUE}/size_factors.txt",
         eff_len = f"processed/{SIM_REF_TISSUE}/effective_lengths.by_gene.parquet",
-        allele_unique = f"processed/{SIM_REF_TISSUE}/allele_unique_reads.parquet",
+        class_counts = f"processed/{SIM_REF_TISSUE}/class_counts.parquet",
         genotypes = "processed/genotypes.parquet",
         pheontypes = "phenotypes.csv.gz",
         buffering_results = f"results/{SIM_REF_TISSUE}/buffering_full_results.parquet",
-        #emase = expand(f"processed/{SIM_REF_TISSUE}/gbrs/{mouse_id}.compressed.h5", SIM_REF_TISSUE=[SIM_REF_TISSUE], mouse_id=SIM_MOUSE_IDS), # a consequence of allele_unique and too messy to include
     output:
         "processed/simulated_classes/gene_truths.parquet",
         "processed/simulated_classes/sample_truths.parquet",
@@ -59,246 +58,21 @@ rule chunk_simulated_classes:
         pl.DataFrame({"gene_id": out_ids}).write_csv(output.chunk)
 
 # ------------------------------------------------------------------------------
-# Oracle runs: ASE model with the true alpha and/or q plugged in, to isolate which
-# estimated input is responsible for miscalibrated ASE beta covariances.
-# Run with:  snakemake ase_oracle_tests
-# Only touches processed/simulated_classes/; nothing for the real tissues reruns.
+# ASE model on the simulated data (the pipeline's own run, steps/analyze.smk): beta
+# calibration against the truth, convergence and recovery of sigma_u / sigma_gamma.
+# Run with:  snakemake ase_sim_tests
 # ------------------------------------------------------------------------------
-ORACLE_CHUNKS = [1, 2, 3, 4, 5, 6]  # ~100 simulated genes before the expression filter
-
-rule run_ase_model_part1_oracle:
+rule ase_sim_tests:
     input:
-        gene_list = "processed/simulated_classes/chromosome_chunks/1.{chunk_num}.genes.txt",
-        truths = "processed/simulated_classes/sample_truths.parquet",
-    output:
-        "processed/simulated_classes/oracle_{oracle}/1.{chunk_num}.ase_model_part1.nc"
-    wildcard_constraints:
-        oracle = "none|alpha|q|both",
-    threads: 4
-    resources:
-        mem_mb = 32_000,
-    shell:
-        "python scripts/run_ase_model_part1.py --tissue simulated_classes"
-        " --oracle {wildcards.oracle}"
-        " --outfile {output} --gene_ids_file {input.gene_list}"
-
-rule run_ase_model_part2_oracle:
-    input:
-        gene_list = "processed/simulated_classes/chromosome_chunks/1.{chunk_num}.genes.txt",
-        part1 = "processed/simulated_classes/oracle_{oracle}/1.{chunk_num}.ase_model_part1.nc",
-    output:
-        "processed/simulated_classes/oracle_{oracle}/1.{chunk_num}.ase_model_part2.json"
-    wildcard_constraints:
-        oracle = "none|alpha|q|both",
-    resources:
-        mem_mb = 24_000,
-    shell:
-        "python scripts/run_ase_model_part2.py --tissue simulated_classes"
-        " --outfile {output} --gene_ids_file {input.gene_list} --part1 {input.part1}"
-
-rule ase_oracle_tests:
-    input:
-        part2 = expand(
-            "processed/simulated_classes/oracle_{oracle}/1.{chunk_num}.ase_model_part2.json",
-            oracle = ["none", "alpha", "q", "both"],
-            chunk_num = ORACLE_CHUNKS,
-        ),
-        gene_truths = "processed/simulated_classes/gene_truths.parquet",
-        sample_truths = "processed/simulated_classes/sample_truths.parquet",
-    output:
-        "processed/simulated_classes/oracle_tests.txt"
-    shell:
-        "python scripts/check_ase_oracle.py --outfile {output} {input.part2}"
-
-# ------------------------------------------------------------------------------
-# sigma_q sweep: width of the stage-1 prior on q around q_hat (default 0.3, i.e. the
-# oracle_none run). Tests whether the q posterior is overconfident because the prior
-# is centered on a q_hat estimated from the same counts.
-# Run with:  snakemake sigma_q_sweep_tests
-# ------------------------------------------------------------------------------
-SIGMA_Q_SWEEP = ["1", "3", "10"]
-
-rule run_ase_model_part1_sigma_q:
-    input:
-        gene_list = "processed/simulated_classes/chromosome_chunks/1.{chunk_num}.genes.txt",
-    output:
-        "processed/simulated_classes/sigmaq_{sigma_q}/1.{chunk_num}.ase_model_part1.nc"
-    wildcard_constraints:
-        sigma_q = r"[0-9]+(\.[0-9]+)?",
-    threads: 4
-    resources:
-        mem_mb = 32_000,
-    shell:
-        "python scripts/run_ase_model_part1.py --tissue simulated_classes"
-        " --config '{{\"sigma_q\": {wildcards.sigma_q}}}'"
-        " --outfile {output} --gene_ids_file {input.gene_list}"
-
-rule run_ase_model_part2_sigma_q:
-    input:
-        gene_list = "processed/simulated_classes/chromosome_chunks/1.{chunk_num}.genes.txt",
-        part1 = "processed/simulated_classes/sigmaq_{sigma_q}/1.{chunk_num}.ase_model_part1.nc",
-    output:
-        "processed/simulated_classes/sigmaq_{sigma_q}/1.{chunk_num}.ase_model_part2.json"
-    wildcard_constraints:
-        sigma_q = r"[0-9]+(\.[0-9]+)?",
-    resources:
-        mem_mb = 24_000,
-    shell:
-        "python scripts/run_ase_model_part2.py --tissue simulated_classes"
-        " --outfile {output} --gene_ids_file {input.gene_list} --part1 {input.part1}"
-
-rule sigma_q_sweep_tests:
-    input:
-        part2 = [
-            # sigma_q = 0.3 (the default) is the oracle_none run
-            *expand(
-                "processed/simulated_classes/oracle_none/1.{chunk_num}.ase_model_part2.json",
-                chunk_num = ORACLE_CHUNKS,
-            ),
-            *expand(
-                "processed/simulated_classes/sigmaq_{sigma_q}/1.{chunk_num}.ase_model_part2.json",
-                sigma_q = SIGMA_Q_SWEEP,
-                chunk_num = ORACLE_CHUNKS,
-            ),
-        ],
-        gene_truths = "processed/simulated_classes/gene_truths.parquet",
-        sample_truths = "processed/simulated_classes/sample_truths.parquet",
-    output:
-        "processed/simulated_classes/sigma_q_sweep_tests.txt"
-    shell:
-        "python scripts/check_ase_oracle.py --outfile {output} {input.part2}"
-
-# ------------------------------------------------------------------------------
-# eta prior sweep (at sigma_q = 1): stage 1 puts an independent N(offset, tau^2) prior
-# on each mouse's eta, divided out again in part 2. With tau = 3 (the default) shared q
-# uncertainty can make the posterior nearly as wide as the prior along directions
-# shared by many mice, which breaks the division. A wider tau avoids that.
-# tau = 3 at sigma_q = 1 is the sigmaq_1 run. Part 2 reads tau from the part-1 file.
-# Run with:  snakemake eta_prior_sweep_tests
-# ------------------------------------------------------------------------------
-ETA_PRIOR_SWEEP = ["10", "30"]
-
-rule run_ase_model_part1_eta_prior:
-    input:
-        gene_list = "processed/simulated_classes/chromosome_chunks/1.{chunk_num}.genes.txt",
-    output:
-        "processed/simulated_classes/etasd_{eta_sd}/1.{chunk_num}.ase_model_part1.nc"
-    wildcard_constraints:
-        eta_sd = r"[0-9]+(\.[0-9]+)?",
-    threads: 4
-    resources:
-        mem_mb = 32_000,
-    shell:
-        "python scripts/run_ase_model_part1.py --tissue simulated_classes"
-        " --config '{{\"sigma_q\": 1, \"eta_prior_sd\": {wildcards.eta_sd}}}'"
-        " --outfile {output} --gene_ids_file {input.gene_list}"
-
-rule run_ase_model_part2_eta_prior:
-    input:
-        gene_list = "processed/simulated_classes/chromosome_chunks/1.{chunk_num}.genes.txt",
-        part1 = "processed/simulated_classes/etasd_{eta_sd}/1.{chunk_num}.ase_model_part1.nc",
-    output:
-        "processed/simulated_classes/etasd_{eta_sd}/1.{chunk_num}.ase_model_part2.json"
-    wildcard_constraints:
-        eta_sd = r"[0-9]+(\.[0-9]+)?",
-    resources:
-        mem_mb = 24_000,
-    shell:
-        "python scripts/run_ase_model_part2.py --tissue simulated_classes"
-        " --outfile {output} --gene_ids_file {input.gene_list} --part1 {input.part1}"
-
-rule eta_prior_sweep_tests:
-    input:
-        part2 = [
-            *expand(
-                "processed/simulated_classes/sigmaq_1/1.{chunk_num}.ase_model_part2.json",
-                chunk_num = ORACLE_CHUNKS,
-            ),
-            *expand(
-                "processed/simulated_classes/etasd_{eta_sd}/1.{chunk_num}.ase_model_part2.json",
-                eta_sd = ETA_PRIOR_SWEEP,
-                chunk_num = ORACLE_CHUNKS,
-            ),
-        ],
-        gene_truths = "processed/simulated_classes/gene_truths.parquet",
-        sample_truths = "processed/simulated_classes/sample_truths.parquet",
-    output:
-        "processed/simulated_classes/eta_prior_sweep_tests.txt"
-    shell:
-        "python scripts/check_ase_oracle.py --outfile {output} {input.part2}"
-
-# ------------------------------------------------------------------------------
-# Joint ASE model (ase_buffering/ase_model_joint.py), one pass, on all simulated
-# chunks, with oracle variants (true alpha and/or q plugged in). Compared against the
-# two-stage model (sigma_q = 1) and its oracle-q run, which cover ORACLE_CHUNKS only
-# (the summary's *_common columns restrict to genes every run has).
-# Sampling (.nc) and summarizing (.json) are separate steps, so summaries can be
-# changed without re-sampling.
-# Run with:  snakemake ase_joint_tests
-# ------------------------------------------------------------------------------
-import json as _json
-
-# label -> sampler settings. Add variants here.
-_JOINT_BASE = dict(config={"sigma_q": 1, "target_accept": 0.9}, draws=1000)
-JOINT_RUNS = {
-    "joint_ta09_d1000": dict(_JOINT_BASE, oracle="none"),
-    "joint_oracle_alpha": dict(_JOINT_BASE, oracle="alpha"),
-    "joint_oracle_q": dict(_JOINT_BASE, oracle="q"),
-    "joint_oracle_both": dict(_JOINT_BASE, oracle="both"),
-}
-JOINT_CHUNKS = list(range(1, n_chunks + 1))  # all simulated genes
-
-rule run_ase_model_joint:
-    input:
-        gene_list = "processed/simulated_classes/chromosome_chunks/1.{chunk_num}.genes.txt",
-    output:
-        "processed/simulated_classes/{joint_run}/1.{chunk_num}.ase_model_joint.nc"
-    wildcard_constraints:
-        joint_run = "|".join(JOINT_RUNS),
-    params:
-        config = lambda w: _json.dumps(JOINT_RUNS[w.joint_run]["config"]),
-        draws = lambda w: JOINT_RUNS[w.joint_run]["draws"],
-        oracle = lambda w: JOINT_RUNS[w.joint_run]["oracle"],
-    threads: 4
-    resources:
-        mem_mb = 32_000,
-    shell:
-        "python scripts/run_ase_model_joint.py --tissue simulated_classes"
-        " --config '{params.config}' --draws {params.draws}"
-        " --oracle {params.oracle}"
-        " --outfile {output} --gene_ids_file {input.gene_list}"
-
-rule summarize_ase_model_joint:
-    input:
-        samples = "processed/simulated_classes/{joint_run}/1.{chunk_num}.ase_model_joint.nc",
-        gene_list = "processed/simulated_classes/chromosome_chunks/1.{chunk_num}.genes.txt",
-    output:
-        "processed/simulated_classes/{joint_run}/1.{chunk_num}.ase_model_joint.json"
-    wildcard_constraints:
-        joint_run = "|".join(JOINT_RUNS),
-    resources:
-        mem_mb = 16_000,
-    shell:
-        "python scripts/summarize_ase_model_joint.py --samples {input.samples}"
-        " --gene_ids_file {input.gene_list} --outfile {output}"
-
-rule ase_joint_tests:
-    input:
-        joint = expand(
-            "processed/simulated_classes/{joint_run}/1.{chunk_num}.ase_model_joint.json",
-            joint_run = list(JOINT_RUNS),
-            chunk_num = JOINT_CHUNKS,
-        ),
-        two_stage = expand(
-            "processed/simulated_classes/{run}/1.{chunk_num}.ase_model_part2.json",
-            run = ["sigmaq_1", "oracle_q"],
-            chunk_num = ORACLE_CHUNKS,
+        ase = expand(
+            "processed/simulated_classes/buffering/1.{chunk_num}.ase_model_joint.json",
+            chunk_num = range(1, n_chunks + 1),
         ),
         gene_truths = "processed/simulated_classes/gene_truths.parquet",
     output:
-        "processed/simulated_classes/ase_joint_tests.txt"
+        "processed/simulated_classes/ase_tests.txt"
     shell:
-        "python scripts/summarize_ase_joint.py --outfile {output} {input.joint} {input.two_stage}"
+        "python scripts/summarize_ase_sim.py --truths {input.gene_truths} --outfile {output} {input.ase}"
 
 # ------------------------------------------------------------------------------
 # End-to-end check of the buffering pipeline (joint ASE model + total model +

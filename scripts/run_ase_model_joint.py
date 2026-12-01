@@ -12,31 +12,23 @@ import time
 
 import numpy as np
 import polars as pl
-import polars_bio as pb
 import pymc as pm
 import yaml
 
-from util.compressed_emase import load_compressed_emase
-from util.compat_classes import get_gene_class_counts
+from util.compat_classes import load_class_counts
 from util.netcdf import GeneError, save_results
-from util.sim_oracle import ORACLE_MODES, SimOracle
-from ase_buffering.ase_model_2steps import prepare_gene_data
+from ase_buffering.gene_data import prepare_gene_data
 from ase_buffering.ase_model_joint import DEFAULTS, make_joint_model
 
 parser = argparse.ArgumentParser("Fit the joint ASE model to the given genes")
 parser.add_argument("--tissue", help="which tissue to use")
+parser.add_argument("--class_counts", help="processed/{tissue}/class_counts.parquet")
 parser.add_argument("--outfile", help=".nc output file")
 parser.add_argument("--gene_ids_file", help="file with one gene id per line")
 parser.add_argument("--cores", type=int, default=4)
 parser.add_argument("--chains", type=int, default=4)
 parser.add_argument("--draws", type=int, default=1000)
 parser.add_argument("--config", default=None, help="JSON dict overriding DEFAULTS")
-parser.add_argument(
-    "--oracle",
-    choices=ORACLE_MODES,
-    default="none",
-    help="simulated data only: replace estimated alpha and/or q with the true values",
-)
 args = parser.parse_args()
 
 TISSUE = args.tissue
@@ -47,18 +39,9 @@ print(f"Running on {len(gene_ids)} genes (gene_ids={gene_ids[:5]}...")
 
 config = yaml.load(open("config.yaml"), Loader=yaml.Loader)
 HAPLOTYPES = config["haplotypes"].split(",")
-OUTLIER_MOUSE_IDS = config["outlier_ids"][TISSUE]
 
 effective_lengths = pl.read_parquet(
     f"processed/{TISSUE}/effective_lengths.by_gene.parquet"
-)
-tx_annot = (
-    pb.scan_gtf(
-        "gbrs_ref/v116/reference.gtf.gz",
-        attr_fields=["gene_id", "transcript_id"],
-    )
-    .filter(pl.col("type") == "transcript")
-    .collect()
 )
 genotypes = pl.read_parquet("processed/genotypes.parquet").select(
     "gene_id",
@@ -66,25 +49,8 @@ genotypes = pl.read_parquet("processed/genotypes.parquet").select(
     "genotype_confidence",
     diplotype="genotype",
 )
-mouse_ids = sorted(
-    pl.read_parquet(f"processed/{TISSUE}/allele_unique_reads.parquet")[
-        "mouse_id"
-    ].unique()
-)
-all_compatibility_classes = {
-    mouse_id: load_compressed_emase(
-        f"processed/{TISSUE}/gbrs/{mouse_id}.compressed.h5",
-        [f"h{i}" for i in range(len(HAPLOTYPES))],
-    )
-    for mouse_id in mouse_ids
-    if mouse_id not in OUTLIER_MOUSE_IDS
-}
-
-oracle = (
-    SimOracle(args.oracle, sim_tissue=TISSUE)
-    if args.oracle != "none"
-    else None
-)
+# The tissue's mice (outliers already excluded) and their reads' classes
+class_counts = load_class_counts(args.class_counts, gene_ids, HAPLOTYPES)
 
 SKIPPED_PREFIX = "SKIPPED: "
 
@@ -99,9 +65,9 @@ for gene_id in gene_ids:
     try:
         start = time.time()
         print(f"Modelling {gene_id}", flush=True)
-        gene_class_counts = get_gene_class_counts(
-            gene_id, tx_annot, all_compatibility_classes
-        )
+        if gene_id not in class_counts:
+            raise SkippedGene(f"{SKIPPED_PREFIX}no reads")
+        gene_class_counts = class_counts[gene_id]
         median_expr = np.median(gene_class_counts.counts.sum(axis=1))
         if median_expr < 50:
             raise SkippedGene(f"{SKIPPED_PREFIX}median expression {median_expr} < 50")
@@ -114,12 +80,7 @@ for gene_id in gene_ids:
             ),
             config=dict(min_genotype_confidence=0.9),
         )
-        model_config = dict(CONFIG)
-        if oracle is not None:
-            q_fixed = oracle.apply(gene_id, gene_data)  # also sets true alpha if asked
-            if q_fixed is not None:
-                model_config["q_fixed"] = q_fixed
-        with make_joint_model(gene_data, model_config):
+        with make_joint_model(gene_data, CONFIG):
             idata = pm.sample(
                 args.draws,
                 cores=args.cores,
@@ -129,7 +90,7 @@ for gene_id in gene_ids:
                 quiet=quiet,
                 target_accept=CONFIG["target_accept"],
             )
-        idata.posterior.attrs["joint_config"] = json.dumps({**CONFIG, "oracle": args.oracle})
+        idata.posterior.attrs["joint_config"] = json.dumps(CONFIG)
         idata.posterior.attrs["draws"] = args.draws
         idata.posterior.attrs["runtime_s"] = time.time() - start
         results[gene_id] = idata
