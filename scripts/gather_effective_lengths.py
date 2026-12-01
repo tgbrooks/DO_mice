@@ -8,7 +8,6 @@ import polars as pl
 import polars_bio as pb
 import pathlib
 
-tissue = "Adipose"
 tissue = snakemake.wildcards.tissue_real
 
 geno = (
@@ -109,5 +108,10 @@ by_gene = results.join(
     tx_annot.filter(pl.col("tag").str.contains("Ensembl_canonical")),
     "transcript_id",
     how="inner",
+).select(
+    "mouse_id",
+    "gene_id",
+    "haplotype",
+    "effective_length",
 )
 by_gene.write_parquet(f"processed/{tissue}/effective_lengths.by_gene.parquet")
