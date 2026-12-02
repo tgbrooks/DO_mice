@@ -578,16 +578,14 @@ def _(buffering_all2, extract_field, lp, mo, pl, results, scipy):
         Q_hat = extract_field("buffering.Q"),
         Q_1 = extract_field("buffering.chi2"),
         chi2_p = extract_field('buffering.chi2_p'),
-    ).with_columns(
-        lr = pl.col("Q_1") - pl.col("Q_hat"),
+        lrt_p = extract_field('buffering.lr_p'),  # 1-df likelihood ratio test of lambda = 1
+        z = extract_field('buffering.z'),  # score test of lambda = 1
+        z_p = extract_field('buffering.z_p'),
     ).join(
         results.select('gene_id', 'has_buffering', 'ase_success', 'total_success', 'sigma_u', 'sigma_gamma'),
         'gene_id',
     )
-    lrt = lrt.with_columns(
-        # Compute LRT p-values
-        lrt_p =  scipy.stats.chi2.sf(lrt['lr'].to_numpy(), df=1)
-    ).join(results.filter(
+    lrt = lrt.join(results.filter(
         pl.col("sigma_u") < 0.25,
         pl.col('sigma_gamma') < 0.25,
         ase_success=True,
@@ -615,14 +613,27 @@ def _(buffering_all2, extract_field, lp, mo, pl, results, scipy):
             + lp.scale_x_log10()
             + lp.scale_y_log10()
             + lp.geom_abline(slope=1, intercept=1)
+            + lp.ggtitle("LRT")
+    )
+    _qq_z_plt = (
+        lp.ggplot(
+            _null_ps.sort("z_p").with_columns(expected_p=(pl.row_index() + 0.5) / (pl.len() + 1)),
+            lp.aes("expected_p", "z_p"),
+        )
+            + lp.geom_point(tooltips=lp.layer_tooltips(['gene_id', 'z']))
+            + lp.scale_x_log10()
+            + lp.scale_y_log10()
+            + lp.geom_abline(slope=1, intercept=1)
+            + lp.ggtitle("score z")
     )
 
     mo.vstack([
-        "Compare LRT p-values to Chi2 test p-values on null genes (no buffering)",
+        "Compare LRT p-values to Chi2 test p-values on null genes (no buffering), and QQ plots of the LRT and the score test",
         lp.gggrid([
             _plt,
             _qq_plt,
-        ]) + lp.ggsize(800,300)
+            _qq_z_plt,
+        ]) + lp.ggsize(1200,300)
     ])
     return
 

@@ -14,13 +14,15 @@ def _():
     import numpy as np
     import yaml
     import scipy.sparse
+    import scipy.stats
 
     return lp, mo, np, pb, pl, scipy, yaml
 
 
 @app.cell
-def _():
-    MIN_MEDIAN_EXPR_THRESHOLD = 50
+def _(config):
+    # as for the models
+    MIN_MEDIAN_EXPR_THRESHOLD = config["models"]["min_median_reads"]
     MIN_ASE_READS = 10
     return (MIN_MEDIAN_EXPR_THRESHOLD,)
 
@@ -665,8 +667,16 @@ def _(HAPLOTYPES, buffering_all2, extract_field, gene_annot, pl):
             buffering_factor_ci_lo = extract_field("buffering.lo"),
             buffering_factor_ci_hi = extract_field("buffering.hi"),
             buffering_factor_ci_bounded = extract_field("buffering.bounded"),
+            buffering_factor_ci_whole = extract_field("buffering.ci_whole"),
+            buffering_phi = extract_field("buffering.phi"),
+            # tests of lambda = 1: score z (exact; < 0 = buffered) and 1-df LRT
+            buffering_z = extract_field("buffering.z"),
+            buffering_z_p = extract_field("buffering.z_p"),
+            buffering_lr_p = extract_field("buffering.lr_p"),
             deming_Q = extract_field("buffering.Q"),
             deming_p_gof = extract_field("buffering.p_gof"),
+            profile_Q = extract_field("buffering.profile_Q"),
+            ase_test_p = extract_field("ase_test.p"),
             **{f"effect_{hap}": extract_field("ase_model.beta").list.get(i)
                for i, hap in enumerate(HAPLOTYPES)},
             **{f"effect_{hap}_se": extract_field("ase_model.cov_beta").list.get(i).list.get(i).sqrt()
@@ -793,17 +803,24 @@ def _(buffering2, gene_annot, good_genes5, lp, mo, pl):
     ).join(gene_annot.select('gene_id', 'gene_name'), 'gene_id')
     mo.vstack([
         lp.gggrid([
-            lp.ggplot(
-                _data1.sort("buffering_factor_p").with_columns(
-                    buffering_factor_p = -pl.col('buffering_factor_p').log10(),
-                    theoretical_p = -((pl.row_index()+0.5) / pl.len()).log10(),
-                ),
-                lp.aes(x="theoretical_p", y="buffering_factor_p"),
-            )
-            + lp.geom_point(tooltips=lp.layer_tooltips(["gene_id", 'gene_name']))
-            + lp.geom_abline(intercept=0, slope=1, color='red')
-            + lp.labs(x="-log10(theoretical p)", y="-log10(chi2 p)")
-            + lp.ggtitle("Test of buffering factor = 1"),
+            *[
+                lp.ggplot(
+                    _data1.sort(_col).with_columns(
+                        _p = -pl.col(_col).log10(),
+                        theoretical_p = -((pl.row_index()+0.5) / pl.len()).log10(),
+                    ),
+                    lp.aes(x="theoretical_p", y="_p"),
+                )
+                + lp.geom_point(tooltips=lp.layer_tooltips(["gene_id", 'gene_name']))
+                + lp.geom_abline(intercept=0, slope=1, color='red')
+                + lp.labs(x="-log10(theoretical p)", y=f"-log10({_label} p)")
+                + lp.ggtitle(f"Test of buffering factor = 1: {_label}")
+                for _col, _label in [
+                    ("buffering_factor_p", "joint chi2"),
+                    ("buffering_lr_p", "likelihood ratio"),
+                    ("buffering_z_p", "score z"),
+                ]
+            ],
             lp.ggplot(
                 _data1.sort("deming_p_gof").with_columns(
                     deming_p_gof = -pl.col('deming_p_gof').log10(),
@@ -815,8 +832,143 @@ def _(buffering2, gene_annot, good_genes5, lp, mo, pl):
             + lp.geom_abline(intercept=0, slope=1, color='red')
             + lp.labs(x="-log10(theoretical p)", y="-log10(GOF p)")
             + lp.ggtitle("Goodness of fit: one buffering factor for all haplotypes"),
-        ]) + lp.ggsize(1000, 400)
+        ], ncol=2) + lp.ggsize(1000, 800),
+        mo.md(
+            "The joint chi2 tests beta_total = beta_ASE in full (slope and proportionality together); "
+            "the likelihood-ratio test of the slope alone is anticonservative when the ASE effects are weak; "
+            "the score z is exactly N(0, 1) under lambda = 1 (see `ase_buffering/covariance_deming_regression.py`)."
+        ),
     ])
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    # How much buffering?
+
+    **Genes analysed**: passing the read-class QC (`good_genes5`), both models converged, and clear ASE (`ase_test` p below the threshold), so that the buffering factor $\lambda$ is defined.
+
+    **Flipped null.** The score statistic $z$ of $\lambda = 1$ is $N(0, 1)$ for unbuffered genes, negative for buffered genes ($\lambda < 1$) and positive for amplified ones ($\lambda > 1$). Effects in the total model that are not proportional to the ASE effects move $z$ either way alike. If no gene is amplified, the genes with $z > t$ estimate how many of those with $z < -t$ are false: $\widehat{\text{FDR}}(t) = \#\{z > t\} / \#\{z < -t\}$.
+
+    **Distribution of $\lambda$** across genes, estimated from each gene's profile likelihood of $\lambda$ (`ase_buffering/deconvolution.py`): unlike the per-gene estimates, it accounts for each gene's uncertainty. Intervals are bootstrap intervals over genes; `upper_95` is a one-sided 95% upper bound.
+    """)
+    return
+
+
+@app.cell
+def _(mo):
+    ase_p_threshold = mo.ui.number(value=1e-3, start=0, stop=1, step=1e-4, label="ASE test p below")
+    ase_p_threshold
+    return (ase_p_threshold,)
+
+
+@app.cell
+def _(ase_p_threshold, buffering2, good_genes5, pl):
+    buffering_genes = buffering2.filter(
+        pl.col("gene_id").is_in(good_genes5),
+        pl.col("ase_success"),
+        pl.col("total_success"),
+        pl.col("ase_test_p") < ase_p_threshold.value,
+    )
+    return (buffering_genes,)
+
+
+@app.cell(hide_code=True)
+def _(buffering_genes, lp, mo, np, pl, scipy):
+    def _():
+        z = buffering_genes["buffering_z"].drop_nans().drop_nulls().to_numpy()
+        thresholds = [1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0]
+        fdr = pl.DataFrame({
+            "t": thresholds,
+            "n_buffered (z < -t)": [int(np.sum(z < -t)) for t in thresholds],
+            "n_amplified (z > t)": [int(np.sum(z > t)) for t in thresholds],
+        }).with_columns(
+            fdr_hat=pl.col("n_amplified (z > t)") / pl.col("n_buffered (z < -t)"),
+            expected_each_side_if_N01=pl.Series([len(z) * float(scipy.stats.norm.sf(t)) for t in thresholds]),
+        )
+        hist = pl.concat([
+            pl.DataFrame({"z": z[z < 0], "side": "z < 0 (buffered side)"}),
+            pl.DataFrame({"z": -z[z > 0], "side": "-z for z > 0 (flipped null)"}),
+        ])
+        plot = (
+            lp.ggplot(hist, lp.aes("z", fill="side"))
+            + lp.geom_histogram(bins=60, alpha=0.5, position="identity")
+            + lp.scale_y_log10()
+            + lp.labs(x="z (score test of lambda = 1, buffered side)", y="genes",
+                      title=f"{len(z)} genes: negative z against the mirrored positive z")
+            + lp.ggsize(800, 350)
+        )
+        return mo.vstack([plot, fdr])
+
+    _()
+    return
+
+
+@app.cell
+def _(buffering_genes, np):
+    from ase_buffering import deconvolution
+
+    BUFFERING_RANGES = {
+        "lambda <= 0 (fully buffered or over)": (-np.inf, 0.0),
+        "0 < lambda <= 0.5": (0.0, 0.5),
+        "0.5 < lambda <= 0.9": (0.5, 0.9),
+        "lambda <= 0.9 (buffered by > 10%)": (-np.inf, 0.9),
+        "0.9 < lambda <= 1.1": (0.9, 1.1),
+        "lambda > 1.1": (1.1, np.inf),
+    }
+    buffering_deconv = deconvolution.fit(
+        np.array(buffering_genes["profile_Q"].to_list()), BUFFERING_RANGES, n_boot=100
+    )
+    return BUFFERING_RANGES, buffering_deconv, deconvolution
+
+
+@app.cell(hide_code=True)
+def _(
+    BUFFERING_RANGES,
+    buffering_deconv,
+    buffering_genes,
+    deconvolution,
+    lp,
+    mo,
+    np,
+    pl,
+):
+    def _():
+        table = pl.DataFrame([
+            dict(range=k, **v) for k, v in buffering_deconv["summary"].items()
+        ]).with_columns(
+            naive_fraction=pl.Series([
+                float(np.mean((buffering_genes["buffering_factor"].to_numpy() > lo)
+                              & (buffering_genes["buffering_factor"].to_numpy() <= hi)))
+                for lo, hi in BUFFERING_RANGES.values()
+            ])
+        )
+        g = pl.DataFrame({"phi": deconvolution.PHI_GRID, "weight": buffering_deconv["w"]})
+        plot = (
+            lp.ggplot(g, lp.aes("phi", "weight"))
+            + lp.geom_bar(stat="identity", width=1)
+            + lp.geom_vline(xintercept=45, linetype="dashed", color="red")
+            + lp.geom_vline(xintercept=0, linetype="dashed", color="blue")
+            + lp.labs(x="phi = atan(lambda), degrees (0: fully buffered, 45: unbuffered)",
+                      y="estimated fraction of genes", title="Distribution of lambda across genes (NPMLE)")
+            + lp.ggsize(800, 300)
+        )
+        L = deconvolution.likelihoods(np.array(buffering_genes["profile_Q"].to_list()))
+        genes = buffering_genes.select(
+            "gene_id", "gene_name", "buffering_factor", "buffering_z", "buffering_z_p", "deming_p_gof",
+        ).with_columns(
+            prob_buffered=deconvolution.posterior_prob(L, buffering_deconv["w"], -np.inf, 0.9),
+        ).sort("prob_buffered", descending=True)
+        return mo.vstack([
+            mo.md(f"**{buffering_genes.height} genes.** `naive_fraction`: fraction of per-gene point estimates in the range, for comparison."),
+            table,
+            plot,
+            mo.md("Per gene, the posterior probability of lambda <= 0.9 given the estimated distribution (1 - local false discovery rate for 'buffered'):"),
+            genes.head(30),
+        ])
+
+    _()
     return
 
 
@@ -1115,7 +1267,14 @@ def _(buffering2, gene_selector, mo):
     mo.vstack([
         f"gene_id: {_dat['gene_id']} | {_dat['gene_name']}",
         f"sigma_u = {_dat['sigma_u']:0.2f} | sigma_gamma: {_dat['sigma_gamma']:0.2f}",
-        f"buffering factor: {_dat['buffering_factor']:0.2f} ({_dat['buffering_factor_ci_lo']:0.2f}-{_dat['buffering_factor_ci_hi']:0.2f})"
+        f"buffering factor: {_dat['buffering_factor']:0.2f} "
+        + (
+            f"({_dat['buffering_factor_ci_lo']:0.2f} to {_dat['buffering_factor_ci_hi']:0.2f})"
+            if _dat["buffering_factor_ci_bounded"]
+            else "(interval: every slope)" if _dat["buffering_factor_ci_whole"]
+            else f"(interval through infinity: below {_dat['buffering_factor_ci_hi']:0.2f} or above {_dat['buffering_factor_ci_lo']:0.2f})"
+        )
+        + f" | score z of lambda = 1: {_dat['buffering_z']:0.2f} (p = {_dat['buffering_z_p']:0.2g}), LRT p = {_dat['buffering_lr_p']:0.2g}, GOF p = {_dat['deming_p_gof']:0.2g}"
     ])
     return
 

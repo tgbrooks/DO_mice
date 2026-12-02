@@ -1,8 +1,12 @@
 """
 Buffering of each gene: the ASE model's haplotype effects (summarize_ase_model_joint.py)
 against the total-counts model's (run_total_model.py), by Deming-type regression
-(beta_total = lambda * beta_ASE). Also records the plug-in quantities of the ASE model's
-gene data (alpha, info, q_hat) for checks on simulated data.
+(beta_total = lambda * beta_ASE; ase_buffering/covariance_deming_regression.py): lambda
+with its profile interval, the tests of lambda = 1 (score z, likelihood ratio, joint
+chi2), the goodness of fit of one lambda, and the profile deviance on the common angle
+grid (for ase_buffering/deconvolution.py). Also chi2 tests of the ASE and total effects
+(ase_test, total_test), and the plug-in quantities of the ASE model's gene data (alpha,
+info, q_hat) for checks on simulated data.
 """
 
 import argparse
@@ -17,7 +21,10 @@ import yaml
 from util.compat_classes import class_counts_mouse_ids, load_class_counts
 from util.netcdf import load_result
 from ase_buffering.total_counts_model import summarize_total_model
-from ase_buffering.covariance_deming_regression import covariance_deming_regression
+from ase_buffering.covariance_deming_regression import (
+    covariance_deming_regression,
+    effects_test,
+)
 from ase_buffering.gene_data import prepare_gene_data
 
 
@@ -111,8 +118,9 @@ for gene_id in gene_ids:
         beta_total_draws = az.extract(idata_total, "posterior")["beta"].to_numpy()
         cov_total = np.cov(beta_total_draws)
         beta_total = np.mean(beta_total_draws, axis=1)
+        # beta_total = lambda * beta_ASE; tests of lambda = 1 (unbuffered)
         buffering_res = covariance_deming_regression(
-            beta_ase, beta_total, cov_ase, cov_total
+            beta_ase, beta_total, cov_ase, cov_total, null_slope=1.0
         )
 
         # Report results
@@ -131,6 +139,9 @@ for gene_id in gene_ids:
                     "q_hat": gene_data.q_hat,
                 },
                 "buffering": buffering_res,
+                # strength of the genetic effects (e.g. "genes with ASE": ase_test p)
+                "ase_test": effects_test(beta_ase, cov_ase),
+                "total_test": effects_test(beta_total, cov_total),
                 "runtime": time.time() - _gene_start,
                 "error": "none",
             }

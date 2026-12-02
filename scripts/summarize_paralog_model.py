@@ -9,10 +9,15 @@ pair, one per direction (A = locus gene, B = response gene):
     beta_a_allelic         the allelic own-locus effects b of A's fit (log of each
                            allele's expression), from which beta_a is projected
     beta_b, beta_b_allelic the same for B's own locus (B's fit; nuisance)
-    compensation           theta = kappa * beta_a by Deming-type regression: kappa (the
-                           elasticity of B w.r.t. A; < 0 = compensation) with a profile
-                           interval, the likelihood-ratio test of kappa = 0, and the
-                           goodness of fit of a single kappa
+    compensation           theta = kappa * beta_a by Deming-type regression
+                           (ase_buffering/covariance_deming_regression.py): kappa (the
+                           elasticity of B w.r.t. A; < 0 = compensation) and its angle
+                           phi with profile intervals; tests of kappa = 0: score z
+                           (kappa0_z, exactly N(0, 1) under kappa = 0; < 0 = compensation)
+                           and likelihood ratio (kappa0_lr, kappa0_p: anticonservative
+                           when beta_a is weak); goodness of fit of a single kappa; the
+                           profile deviance on the common angle grid (profile_Q, for
+                           ase_buffering/deconvolution.py)
     theta_test             chi2 test of theta = 0 (any effect of A's locus on B)
     beta_a_test            chi2 test of beta_a = 0 (strength of A's own genetic effects)
     beta_a_total           A's allelic effects from the total-counts model (all of A's
@@ -25,14 +30,14 @@ import json
 
 import numpy as np
 import polars as pl
-import scipy.stats
 import yaml
 
 from util.netcdf import load_result
 from ase_buffering.paralog_model import summarize_paralog_model
-from ase_buffering.covariance_deming_regression import covariance_deming_regression
-
-KAPPA_GRID = np.linspace(-3, 3, 1201)
+from ase_buffering.covariance_deming_regression import (
+    covariance_deming_regression,
+    effects_test,
+)
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--samples", help=".nc file from run_paralog_model.py")
@@ -42,15 +47,6 @@ parser.add_argument("--outfile")
 args = parser.parse_args()
 
 HAPLOTYPES = yaml.safe_load(open("config.yaml"))["haplotypes"].split(",")
-
-
-def chi2_test(b, V):
-    """b' V^+ b over the directions V supports (sum-to-zero effects: rank n - 1)."""
-    w, U = np.linalg.eigh(np.asarray(V))
-    k = w > w.max() * 1e-8
-    stat = float(np.sum((U[:, k].T @ b) ** 2 / w[k]))
-    df = int(k.sum())
-    return dict(chi2=stat, df=df, p=float(scipy.stats.chi2.sf(stat, df)))
 
 
 chunk = pl.read_csv(args.chunk, separator="\t")
@@ -102,10 +98,8 @@ for pair in chunk.to_dicts():
             continue
         theta, V_theta = np.array(fit_b["theta"]), np.array(fit_b["cov_theta"])
         beta_a, V_a = np.array(fit_a["z_cis"]), np.array(fit_a["cov_z_cis"])
-        dem = covariance_deming_regression(beta_a, theta, V_a, V_theta, grid=KAPPA_GRID)
-        theta_test = chi2_test(theta, V_theta)
-        # Q at kappa = 0 is theta' V_theta^+ theta: profile likelihood ratio for kappa = 0
-        lr = max(theta_test["chi2"] - dem["Q"], 0.0)
+        # theta = kappa * beta_a; tests of kappa = 0
+        dem = covariance_deming_regression(beta_a, theta, V_a, V_theta, null_slope=0.0)
         total = total_beta.get(gene_a)
         out.update(
             error="none",
@@ -119,18 +113,26 @@ for pair in chunk.to_dicts():
             cov_beta_b=fit_b["cov_z_cis"],
             beta_b_allelic=fit_b["beta_cis"],
             cov_beta_b_allelic=fit_b["cov_beta_cis"],
-            theta_test=theta_test,
-            beta_a_test=chi2_test(beta_a, V_a),
+            theta_test=effects_test(theta, V_theta),
+            beta_a_test=effects_test(beta_a, V_a),
             compensation=dict(
                 kappa=dem["lambda"],
                 kappa_lo=dem["lo"],
                 kappa_hi=dem["hi"],
                 kappa_bounded=dem["bounded"],
-                kappa0_lr=lr,
-                kappa0_p=float(scipy.stats.chi2.sf(lr, 1)),
+                phi=dem["phi"],
+                phi_lo=dem["phi_lo"],
+                phi_hi=dem["phi_hi"],
+                ci_whole=dem["ci_whole"],
+                ci_disjoint=dem["ci_disjoint"],
+                kappa0_z=dem["z"],
+                kappa0_z_p=dem["z_p"],
+                kappa0_lr=dem["lr"],
+                kappa0_p=dem["lr_p"],
                 Q=dem["Q"],
                 df_gof=dem["df_gof"],
                 p_gof=dem["p_gof"],
+                profile_Q=dem["profile_Q"],
             ),
             beta_a_total=total[0] if total else None,
             cov_beta_a_total=total[1] if total else None,

@@ -91,6 +91,11 @@ def _(gene_annot, paralog_results_all, pl):
             kappa_hi=_c.struct.field("kappa_hi"),
             kappa_bounded=_c.struct.field("kappa_bounded"),
             kappa0_p=_c.struct.field("kappa0_p"),
+            # score test of kappa = 0: exactly N(0, 1) under kappa = 0; < 0 = compensation
+            kappa0_z=_c.struct.field("kappa0_z"),
+            kappa0_z_p=_c.struct.field("kappa0_z_p"),
+            phi=_c.struct.field("phi"),
+            profile_Q=_c.struct.field("profile_Q"),
             p_gof=_c.struct.field("p_gof"),
             theta_p=pl.col("theta_test").struct.field("p"),
             beta_a_chi2=pl.col("beta_a_test").struct.field("chi2"),
@@ -142,8 +147,10 @@ def _(lp, mo, paralog_results, pl, stats):
             _inf.group_by("pair_type").agg(
                 median_kappa=pl.col("kappa").median(),
                 frac_kappa_negative=(pl.col("kappa") < 0).mean(),
-                frac_kappa0_p_lt_0_05=(pl.col("kappa0_p") < 0.05).mean(),
-                frac_neg_and_significant=((pl.col("kappa") < 0) & (pl.col("kappa0_p") < 0.05)).mean(),
+                frac_kappa0_lr_p_lt_0_05=(pl.col("kappa0_p") < 0.05).mean(),
+                frac_kappa0_z_p_lt_0_05=(pl.col("kappa0_z_p") < 0.05).mean(),
+                frac_z_lt_m1_96=(pl.col("kappa0_z") < -1.96).mean(),
+                frac_z_gt_1_96=(pl.col("kappa0_z") > 1.96).mean(),
                 frac_theta_p_lt_0_05=(pl.col("theta_p") < 0.05).mean(),
             ),
             "pair_type",
@@ -168,14 +175,112 @@ def _(lp, mo, paralog_results, pl, stats):
 
 
 @app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## How much compensation?
+
+    Converged, informative directions only.
+
+    **Flipped null and null pairs.** The score statistic $z$ of $\kappa = 0$ is $N(0, 1)$ when A's locus does not affect B, negative for compensation ($\kappa < 0$) and positive for co-regulation ($\kappa > 0$). Effects of A's locus on B that are not proportional to A's own (e.g. a trans effect unrelated to A's expression) move $z$ either way alike. Two estimates of the false discovery rate of "compensated" at $z < -t$: from the same pairs' positive side, $\#\{z > t\} / \#\{z < -t\}$ (if no pair has $\kappa > 0$), and from the null pairs, scaled to the number of paralog directions.
+
+    **Distribution of $\kappa$** across directions, estimated from each direction's profile likelihood of $\kappa$ (`ase_buffering/deconvolution.py`), for paralog and null pairs separately. Intervals are bootstrap intervals over directions; `upper_95` is a one-sided 95% upper bound.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _(lp, mo, np, paralog_results, pl):
+    def _():
+        inf = paralog_results.filter("converged", "informative")
+        z_par = inf.filter(pair_type="paralog")["kappa0_z"].drop_nulls().drop_nans().to_numpy()
+        z_null = inf.filter(pair_type="null")["kappa0_z"].drop_nulls().drop_nans().to_numpy()
+        thresholds = [1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0]
+        scale = len(z_par) / max(len(z_null), 1)
+        table = pl.DataFrame({
+            "t": thresholds,
+            "paralog: z < -t": [int(np.sum(z_par < -t)) for t in thresholds],
+            "paralog: z > t": [int(np.sum(z_par > t)) for t in thresholds],
+            "null (scaled): z < -t": [float(np.sum(z_null < -t) * scale) for t in thresholds],
+        }).with_columns(
+            fdr_flipped=pl.col("paralog: z > t") / pl.col("paralog: z < -t"),
+            fdr_null_pairs=pl.col("null (scaled): z < -t") / pl.col("paralog: z < -t"),
+        )
+        hist = pl.concat([
+            pl.DataFrame({"z": z_par, "pairs": "paralog"}),
+            pl.DataFrame({"z": -z_par, "pairs": "paralog, flipped"}),
+            pl.DataFrame({"z": z_null, "pairs": "null"}),
+        ])
+        plot = (
+            lp.ggplot(hist, lp.aes("z", color="pairs"))
+            + lp.geom_density()
+            + lp.geom_vline(xintercept=0, linetype=2, color="black")
+            + lp.labs(x="z (score test of kappa = 0; < 0: compensation)",
+                      title=f"{len(z_par)} paralog and {len(z_null)} null directions")
+            + lp.ggsize(800, 350)
+        )
+        return mo.vstack([plot, table])
+
+    _()
+    return
+
+
+@app.cell
+def _(np, paralog_results, pl):
+    from ase_buffering import deconvolution
+
+    KAPPA_RANGES = {
+        "kappa <= -0.5": (-np.inf, -0.5),
+        "-0.5 < kappa <= -0.1": (-0.5, -0.1),
+        "kappa <= -0.1 (compensation > 10%)": (-np.inf, -0.1),
+        "-0.1 < kappa <= 0.1": (-0.1, 0.1),
+        "kappa > 0.1": (0.1, np.inf),
+    }
+
+    def _fit(pair_type):
+        d = paralog_results.filter("converged", "informative", pair_type=pair_type)
+        if d.height == 0:
+            return None
+        return deconvolution.fit(np.array(d["profile_Q"].to_list()), KAPPA_RANGES, n_boot=100)
+
+    kappa_deconv = {t: _fit(t) for t in ["paralog", "null"]}
+    kappa_deconv_table = pl.DataFrame([
+        dict(pair_type=t, range=k, **v)
+        for t, f in kappa_deconv.items() if f is not None
+        for k, v in f["summary"].items()
+    ])
+    return deconvolution, kappa_deconv, kappa_deconv_table
+
+
+@app.cell(hide_code=True)
+def _(deconvolution, kappa_deconv, kappa_deconv_table, lp, mo, pl):
+    _g = pl.concat([
+        pl.DataFrame({"phi": deconvolution.PHI_GRID, "weight": f["w"], "pair_type": t})
+        for t, f in kappa_deconv.items() if f is not None
+    ])
+    mo.vstack([
+        kappa_deconv_table,
+        lp.ggplot(_g, lp.aes("phi", "weight", fill="pair_type"))
+        + lp.geom_bar(stat="identity", width=1, position="dodge")
+        + lp.geom_vline(xintercept=0, linetype="dashed")
+        + lp.geom_vline(xintercept=-45, linetype="dotted")
+        + lp.labs(x="phi = atan(kappa), degrees (0: no effect on B, -45: full compensation)",
+                  y="estimated fraction of directions", title="Distribution of kappa (NPMLE)")
+        + lp.ggsize(800, 300),
+    ])
+    return
+
+
+@app.cell(hide_code=True)
 def _(lp, mo, np, paralog_results, pl):
     _conv = paralog_results.filter("converged")
-    # QQ of the kappa = 0 test, within each pair type
+    # QQ of the kappa = 0 tests, within each pair type
     _qq = pl.concat([
-        _d.sort("kappa0_p").with_columns(
-            observed=-pl.col("kappa0_p").log10(),
+        _d.sort(_col).with_columns(
+            observed=-pl.col(_col).log10(),
             expected=-pl.Series(np.log10((np.arange(_d.height) + 0.5) / _d.height)),
+            test=pl.lit(_test),
         )
+        for _col, _test in [("kappa0_p", "likelihood ratio"), ("kappa0_z_p", "score z")]
         for _, _d in _conv.group_by("pair_type")
     ])
     # Both directions of each paralog pair
@@ -194,13 +299,14 @@ def _(lp, mo, np, paralog_results, pl):
             lp.ggplot(_qq, lp.aes("expected", "observed", color="pair_type"))
             + lp.geom_point(alpha=0.6, tooltips=lp.layer_tooltips(["pair_id", "gene_name_a", "gene_name_b", "kappa"]))
             + lp.geom_abline(slope=1, intercept=0, linetype=2, color="black")
-            + lp.labs(x="-log10(expected p)", y="-log10(p), kappa = 0", title="QQ: test of kappa = 0"),
+            + lp.facet_grid(x="test")
+            + lp.labs(x="-log10(expected p)", y="-log10(p), kappa = 0", title="QQ: tests of kappa = 0"),
             lp.ggplot(_conv.with_columns(log_beta_a_chi2=pl.col("beta_a_chi2").log10()),
                       lp.aes("log_beta_a_chi2", "kappa", color="pair_type"))
             + lp.geom_point(alpha=0.5, tooltips=lp.layer_tooltips(["pair_id", "gene_name_a", "gene_name_b", "kappa0_p"]))
             + lp.geom_hline(yintercept=0, linetype=2, color="black")
             + lp.labs(x="log10 chi2 of A's own effects (strength)", y="kappa", title="kappa vs strength of A's effects"),
-        ]) + lp.ggsize(1000, 400),
+        ], widths=[2, 1]) + lp.ggsize(1300, 400),
         lp.gggrid([
             lp.ggplot(_both, lp.aes("kappa_ab", "kappa_ba"))
             + lp.geom_point(alpha=0.6, tooltips=lp.layer_tooltips(["gene_name_a", "gene_name_b", "informative_ab", "informative_ba"]))
@@ -212,9 +318,9 @@ def _(lp, mo, np, paralog_results, pl):
             + lp.labs(x="% identity", y="kappa", title="Paralog pairs: kappa vs identity"),
         ]) + lp.ggsize(1000, 400),
         mo.md("Most significant informative pairs:"),
-        paralog_results.filter("converged", "informative").sort("kappa0_p").head(30).select(
-            "gene_name_a", "gene_name_b", "pair_type", "kappa", "kappa_lo", "kappa_hi", "kappa0_p",
-            "theta_p", "beta_a_p", "p_gof", "identity", "chrom_a", "chrom_b",
+        paralog_results.filter("converged", "informative").sort("kappa0_z_p").head(30).select(
+            "gene_name_a", "gene_name_b", "pair_type", "kappa", "kappa_lo", "kappa_hi", "kappa0_z", "kappa0_z_p",
+            "kappa0_p", "theta_p", "beta_a_p", "p_gof", "identity", "chrom_a", "chrom_b",
         ),
     ])
     return
@@ -238,7 +344,7 @@ def _(mo):
 @app.cell(hide_code=True)
 def _(mo, only_informative, paralog_results, pl):
     _res = paralog_results.filter("converged", "informative") if only_informative.value else paralog_results
-    _opts = _res.sort("kappa0_p").select(
+    _opts = _res.sort("kappa0_z_p").select(
         "pair_id",
         label=pl.format(
             "{} → {} ({}) | kappa {} | p {}",
@@ -246,7 +352,7 @@ def _(mo, only_informative, paralog_results, pl):
             pl.col("gene_name_b").fill_null(pl.col("gene_b")),
             "pair_type",
             pl.col("kappa").round(2),
-            pl.col("kappa0_p").round_sig_figs(2),
+            pl.col("kappa0_z_p").round_sig_figs(2),
         ),
     )
     pair_selector = mo.ui.dropdown(
@@ -282,10 +388,16 @@ def _(gene_annot, mo, pair, reverse_pair):
         if p["error"] != "none":
             return f"error: {p['error']}"
         c = p["compensation"]
+        if c["kappa_bounded"]:
+            interval = f"{c['kappa_lo']:.2f} to {c['kappa_hi']:.2f}"
+        elif c["ci_whole"]:
+            interval = "every slope"
+        else:
+            interval = f"through infinity: below {c['kappa_hi']:.2f} or above {c['kappa_lo']:.2f}"
         return (
-            f"kappa = {c['kappa']:.2f} ({c['kappa_lo']:.2f} to {c['kappa_hi']:.2f})"
-            f"{'' if c['kappa_bounded'] else ' [interval reaches the grid edge]'}, "
-            f"p(kappa = 0) = {c['kappa0_p']:.2g}, p(theta = 0) = {p['theta_test']['p']:.2g}, "
+            f"kappa = {c['kappa']:.2f} ({interval}), "
+            f"score z of kappa = 0: {c['kappa0_z']:.2f} (p = {c['kappa0_z_p']:.2g}), LRT p = {c['kappa0_p']:.2g}, "
+            f"p(theta = 0) = {p['theta_test']['p']:.2g}, "
             f"p(beta_A = 0) = {p['beta_a_test']['p']:.2g}, goodness of fit p = {c['p_gof']:.2g}"
         )
 
@@ -488,11 +600,19 @@ def _(HAPLOTYPES, HAPLOTYPE_COLORS, lp, mo, np, pair, pl):
             y_min=pl.col("theta") - 1.96 * pl.col("theta_se"), y_max=pl.col("theta") + 1.96 * pl.col("theta_se"),
         )
         lim = float(np.nanmax(np.abs(df.select("x_min", "x_max", "y_min", "y_max").to_numpy()))) * 1.05
+        # interval lines: its two boundary slopes (the region between them, or outside them
+        # when the interval passes through vertical; none when it is every slope)
         lines = pl.DataFrame({
             "slope": [c["kappa"], c["kappa_lo"], c["kappa_hi"], -1.0],
             "intercept": [0.0] * 4,
             "line": ["kappa", "kappa interval", "kappa interval", "full compensation (kappa = -1)"],
-        })
+        }).filter(pl.col("slope").is_finite())
+        if c["kappa_bounded"]:
+            interval = f"{c['kappa_lo']:.2f} to {c['kappa_hi']:.2f}"
+        elif c["ci_whole"]:
+            interval = "every slope"
+        else:
+            interval = f"below {c['kappa_hi']:.2f} or above {c['kappa_lo']:.2f}"
         scatter = (
             lp.ggplot(df, lp.aes("beta_a", "theta", color="hap"))
             + lp.geom_errorbar(lp.aes(xmin="x_min", xmax="x_max"))
@@ -504,7 +624,7 @@ def _(HAPLOTYPES, HAPLOTYPE_COLORS, lp, mo, np, pair, pl):
             + lp.scale_color_manual(values=HAPLOTYPE_COLORS, breaks=HAPLOTYPES)
             + lp.coord_fixed() + lp.xlim(-lim, lim) + lp.ylim(-lim, lim)
             + lp.labs(x="beta_A: A's locus → A (A's unique reads, additive scale)", y="theta: A's locus → B",
-                      title=f"kappa = {c['kappa']:.2f} ({c['kappa_lo']:.2f} to {c['kappa_hi']:.2f})",
+                      title=f"kappa = {c['kappa']:.2f} ({interval})",
                       color="haplotype", linetype="")
             + lp.ggsize(750, 600)
         )
