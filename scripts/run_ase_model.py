@@ -1,9 +1,9 @@
 """
-Fit the joint ASE model (ase_buffering/ase_model_joint.py) to each gene and save the
+Fit the ASE model (ase_buffering/ase_model.py) to each gene and save the
 posterior samples of all genes to one .nc file (util/netcdf.py), one group per gene.
 Genes that fail or are skipped get an error group instead; skipped genes' messages
 start with SKIPPED_PREFIX. The config, draws and runtime are stored in each gene's
-posterior attrs. scripts/summarize_ase_model_joint.py turns the file into JSON.
+posterior attrs. scripts/summarize_ase_model.py turns the file into JSON.
 """
 
 import argparse
@@ -18,9 +18,9 @@ import yaml
 from util.compat_classes import load_class_counts
 from util.netcdf import GeneError, save_results
 from ase_buffering.gene_data import prepare_gene_data
-from ase_buffering.ase_model_joint import DEFAULTS, make_joint_model
+from ase_buffering.ase_model import DEFAULTS, make_ase_model
 
-parser = argparse.ArgumentParser("Fit the joint ASE model to the given genes")
+parser = argparse.ArgumentParser("Fit the ASE model to the given genes")
 parser.add_argument("--tissue", help="which tissue to use")
 parser.add_argument("--class_counts", help="processed/{tissue}/class_counts.parquet")
 parser.add_argument("--outfile", help=".nc output file")
@@ -85,7 +85,7 @@ for gene_id in gene_ids:
         n_het = int((gene_data.sign != 0).sum())
         if n_het < MODELS["min_n_het"]:
             raise ValueError(f"Only {n_het} heterozygous mice")
-        with make_joint_model(gene_data, CONFIG):
+        with make_ase_model(gene_data, CONFIG):
             idata = pm.sample(
                 SAMPLING["draws"],
                 cores=args.cores,
@@ -95,7 +95,7 @@ for gene_id in gene_ids:
                 quiet=quiet,
                 target_accept=SAMPLING["target_accept"],
             )
-        idata.posterior.attrs["joint_config"] = json.dumps(CONFIG)
+        idata.posterior.attrs["config"] = json.dumps(CONFIG)
         idata.posterior.attrs["sampling"] = json.dumps(SAMPLING)
         idata.posterior.attrs["draws"] = SAMPLING["draws"]
         idata.posterior.attrs["runtime_s"] = time.time() - start

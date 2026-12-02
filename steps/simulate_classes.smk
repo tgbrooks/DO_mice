@@ -65,7 +65,7 @@ rule chunk_simulated_classes:
 rule ase_sim_tests:
     input:
         ase = expand(
-            "processed/simulated_classes/buffering/1.{chunk_num}.ase_model_joint.json",
+            "processed/simulated_classes/buffering/1.{chunk_num}.ase_model.json",
             chunk_num = range(1, n_chunks + 1),
         ),
         gene_truths = "processed/simulated_classes/gene_truths.parquet",
@@ -75,7 +75,7 @@ rule ase_sim_tests:
         "python scripts/summarize_ase_sim.py --truths {input.gene_truths} --outfile {output} {input.ase}"
 
 # ------------------------------------------------------------------------------
-# End-to-end check of the buffering pipeline (joint ASE model + total model +
+# End-to-end check of the buffering pipeline (ASE model + total model +
 # Deming regression) on the simulated data: lambda estimates and tests vs the truth.
 # Run with:  snakemake sim_buffering_tests
 # ------------------------------------------------------------------------------

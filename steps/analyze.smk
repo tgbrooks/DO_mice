@@ -85,31 +85,31 @@ def get_chunk_file(wildcards):
     return chunkdir / f"{wildcards.chromosome}.{wildcards.chunk_num}.genes.txt"
 
 rule run_ase_model:
-    """ Fit the joint ASE model (ase_buffering/ase_model_joint.py); saves the samples """
+    """ Fit the ASE model (ase_buffering/ase_model.py); saves the samples """
     input:
         class_counts = "processed/{tissue}/class_counts.parquet",
         effective_lengths = "processed/{tissue}/effective_lengths.by_gene.parquet",
         genotypes = "processed/genotypes.parquet",
         gene_list = get_chunk_file
     output:
-        "processed/{tissue}/buffering/{chromosome}.{chunk_num}.ase_model_joint.nc"
+        "processed/{tissue}/buffering/{chromosome}.{chunk_num}.ase_model.nc"
     threads: 4
     resources:
         mem_mb=32_000
     shell:
-        "python scripts/run_ase_model_joint.py --tissue {wildcards.tissue} --class_counts {input.class_counts} --outfile {output} --gene_ids_file {input.gene_list}"
+        "python scripts/run_ase_model.py --tissue {wildcards.tissue} --class_counts {input.class_counts} --outfile {output} --gene_ids_file {input.gene_list}"
 
 rule summarize_ase_model:
     """ Per-gene beta, cov_beta, QC values and convergence from the ASE samples """
     input:
-        samples = "processed/{tissue}/buffering/{chromosome}.{chunk_num}.ase_model_joint.nc",
+        samples = "processed/{tissue}/buffering/{chromosome}.{chunk_num}.ase_model.nc",
         gene_list = get_chunk_file
     output:
-        "processed/{tissue}/buffering/{chromosome}.{chunk_num}.ase_model_joint.json"
+        "processed/{tissue}/buffering/{chromosome}.{chunk_num}.ase_model.json"
     resources:
         mem_mb=16_000
     shell:
-        "python scripts/summarize_ase_model_joint.py --samples {input.samples} --gene_ids_file {input.gene_list} --outfile {output}"
+        "python scripts/summarize_ase_model.py --samples {input.samples} --gene_ids_file {input.gene_list} --outfile {output}"
 
 rule run_total_model:
     """ Compute model of total counts """
@@ -133,7 +133,7 @@ rule run_buffering_model:
     input:
         class_counts = "processed/{tissue}/class_counts.parquet",
         effective_lengths = "processed/{tissue}/effective_lengths.by_gene.parquet",
-        ase = "processed/{tissue}/buffering/{chromosome}.{chunk_num}.ase_model_joint.json",
+        ase = "processed/{tissue}/buffering/{chromosome}.{chunk_num}.ase_model.json",
         total = "processed/{tissue}/buffering/{chromosome}.{chunk_num}.total_model.nc",
         gene_list = get_chunk_file,
     output:

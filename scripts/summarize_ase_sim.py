@@ -1,5 +1,5 @@
 """
-Summarize the ASE model (ase_buffering/ase_model_joint.py) on the class-level
+Summarize the ASE model (ase_buffering/ase_model.py) on the class-level
 simulation, against the truth. Over genes, reports:
   * beta calibration: Q = (beta_hat - beta)' V^+ (beta_hat - beta) with V = cov_beta.
     Calibrated: Q ~ chi2_7, so mean/7 = 1, median/6.35 = 1, 5% above 14.07.

@@ -1,5 +1,5 @@
 """
-Per-gene data for the ASE model (ase_buffering/ase_model_joint.py): the read-class
+Per-gene data for the ASE model (ase_buffering/ase_model.py): the read-class
 counts of the gene's mice with their diplotypes and effective lengths
 (prepare_gene_data), and the plug-in quantities the model takes as fixed:
 

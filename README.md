@@ -15,7 +15,7 @@ The steps are:
    (`steps/prepare_reference.smk`), align to them with bowtie and collapse the
    alignments into read classes with EMASE/GBRS (`gbrs compress`), then gather each
    gene's read-class counts over all mice (`steps/gbrs.smk`).
-4. Model ASE (`ase_buffering/ase_model_joint.py`), total expression
+4. Model ASE (`ase_buffering/ase_model.py`), total expression
    (`ase_buffering/total_counts_model.py`) and buffering (`steps/analyze.smk`), and
    paralog compensation (`steps/paralogs.smk`). Simulations at the level of read
    classes check the models (`steps/simulate_classes.smk`).

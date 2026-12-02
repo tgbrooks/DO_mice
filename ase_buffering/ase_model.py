@@ -78,7 +78,7 @@ def _nb_potential(counts: np.ndarray, alpha: np.ndarray, mu):
     pm.Potential("ll", pt.sum(ll))
 
 
-def make_joint_model(d: GeneData, config: dict) -> pm.Model:
+def make_ase_model(d: GeneData, config: dict) -> pm.Model:
     config = {**DEFAULTS, **config}
     i_het = np.nonzero(d.sign != 0)[0]
 
@@ -155,7 +155,7 @@ def _convergence(post, var, mask=None):
 MIN_Q_FOR_DIAGNOSTICS = 5e-4
 
 
-def summarize_joint_model(idata) -> dict:
+def summarize_ase_model(idata) -> dict:
     """beta and its posterior covariance (the results), plus QC and convergence.
 
     Uses only the sampled InferenceData / DataTree, so it can run from a saved .nc.

@@ -1,5 +1,5 @@
 """
-Buffering of each gene: the ASE model's haplotype effects (summarize_ase_model_joint.py)
+Buffering of each gene: the ASE model's haplotype effects (summarize_ase_model.py)
 against the total-counts model's (run_total_model.py), by Deming-type regression
 (beta_total = lambda * beta_ASE; ase_buffering/covariance_deming_regression.py): lambda
 with its profile interval, the tests of lambda = 1 (score z, likelihood ratio, joint
@@ -32,7 +32,7 @@ parser = argparse.ArgumentParser("Buffering from the ASE and total-counts models
 parser.add_argument("--tissue", help="which tissue to use")
 parser.add_argument("--class_counts", help="processed/{tissue}/class_counts.parquet")
 parser.add_argument(
-    "--ase", help="ASE model summary JSON (scripts/summarize_ase_model_joint.py)"
+    "--ase", help="ASE model summary JSON (scripts/summarize_ase_model.py)"
 )
 parser.add_argument("--total", help=".nc file of the total model (run_total_model.py)")
 parser.add_argument("--outfile", help="parquet output file")

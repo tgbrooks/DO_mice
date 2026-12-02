@@ -1,5 +1,5 @@
 """
-Summarize the joint ASE model's saved samples (from scripts/run_ase_model_joint.py)
+Summarize the ASE model's saved samples (from scripts/run_ase_model.py)
 into a JSON list of per-gene results: beta, cov_beta, QC quantities and convergence
 diagnostics, or {"gene_id", "error"} for genes that failed. Skipped genes are omitted.
 """
@@ -8,12 +8,12 @@ import argparse
 import json
 
 from util.netcdf import load_result
-from ase_buffering.ase_model_joint import summarize_joint_model
+from ase_buffering.ase_model import summarize_ase_model
 
-SKIPPED_PREFIX = "SKIPPED: "  # as in scripts/run_ase_model_joint.py
+SKIPPED_PREFIX = "SKIPPED: "  # as in scripts/run_ase_model.py
 
-parser = argparse.ArgumentParser("Summarize joint ASE model samples")
-parser.add_argument("--samples", help=".nc file written by run_ase_model_joint.py")
+parser = argparse.ArgumentParser("Summarize ASE model samples")
+parser.add_argument("--samples", help=".nc file written by run_ase_model.py")
 parser.add_argument("--gene_ids_file", help="file with one gene id per line")
 parser.add_argument("--outfile", help="JSON output file")
 args = parser.parse_args()
@@ -32,8 +32,8 @@ for gene_id in gene_ids:
         results.append(
             dict(
                 gene_id=gene_id,
-                **summarize_joint_model(idata),
-                config=json.loads(attrs["joint_config"]),
+                **summarize_ase_model(idata),
+                config=json.loads(attrs["config"]),
                 runtime=float(attrs["runtime_s"]),
                 error="none",
             )

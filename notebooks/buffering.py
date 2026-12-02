@@ -577,7 +577,7 @@ def _(mo):
     mo.md(r"""
     We fit two models per gene and compare their haplotype effects $\beta$ (one per founder haplotype, summing to zero, on the natural-log scale).
 
-    **ASE model** (`ase_buffering/ase_model_joint.py`): models the read-class counts of every mouse. For a heterozygous mouse with haplotypes $h_1, h_2$, the expression log-ratio of the two alleles is
+    **ASE model** (`ase_buffering/ase_model.py`): models the read-class counts of every mouse. For a heterozygous mouse with haplotypes $h_1, h_2$, the expression log-ratio of the two alleles is
     $$
     \eta = \beta_{h_1} - \beta_{h_2} + \gamma_{h_1 h_2} + u,
     $$
