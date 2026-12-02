@@ -148,7 +148,7 @@ gbrs:
 ## the reference tissue's mice, mimicking that tissue's data
 simulated_classes:
   reference_tissue: "Adipose"
-  n_chunks: 10
+  n_chunks: 50
   seed: 1
   parameters:
     ## Estimated from an Adipose run of 250 mice:
