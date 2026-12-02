@@ -95,7 +95,7 @@ rule run_ase_model:
         "processed/{tissue}/buffering/{chromosome}.{chunk_num}.ase_model.nc"
     threads: 4
     resources:
-        mem_mb=32_000
+        mem_mb=18_000
     shell:
         "python scripts/run_ase_model.py --tissue {wildcards.tissue} --class_counts {input.class_counts} --outfile {output} --gene_ids_file {input.gene_list}"
 
@@ -123,7 +123,7 @@ rule run_total_model:
         "processed/{tissue}/buffering/{chromosome}.{chunk_num}.total_model.nc",
     threads: 4
     resources:
-        mem_mb=24_000
+        mem_mb=18_000
     shell:
         "python scripts/run_total_model.py --tissue {wildcards.tissue} --class_counts {input.class_counts} --outfile {output} --gene_ids_file {input.gene_list}"
 
@@ -139,7 +139,7 @@ rule run_buffering_model:
     output:
         outfile = "processed/{tissue}/buffering/{chromosome}.{chunk_num}.results.parquet"
     resources:
-        mem_mb = 24_000,
+        mem_mb = 18_000,
     shell:
         "python scripts/run_buffering_model.py --tissue {wildcards.tissue} --class_counts {input.class_counts} --outfile {output} --gene_ids_file {input.gene_list} --ase {input.ase} --total {input.total}"
 
