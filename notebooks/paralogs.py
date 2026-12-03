@@ -212,11 +212,12 @@ def _(lp, mo, np, paralog_results, pl):
         ])
         plot = (
             lp.ggplot(hist, lp.aes("z", color="pairs"))
-            + lp.geom_density()
+            + lp.geom_density(fill='#00000000')
             + lp.geom_vline(xintercept=0, linetype=2, color="black")
             + lp.labs(x="z (score test of kappa = 0; < 0: compensation)",
                       title=f"{len(z_par)} paralog and {len(z_null)} null directions")
             + lp.ggsize(800, 350)
+            + lp.scale_y_log10()
         )
         return mo.vstack([plot, table])
 
@@ -461,7 +462,17 @@ def _(TISSUE, fit_chunk, load_result, np, pair, pl):
 
 
 @app.cell
-def _(HAPLOTYPES, TISSUE, fit_a_data, fit_a_means, fit_b_data, fit_b_means, np, pair, pl):
+def _(
+    HAPLOTYPES,
+    TISSUE,
+    fit_a_data,
+    fit_a_means,
+    fit_b_data,
+    fit_b_means,
+    np,
+    pair,
+    pl,
+):
     def _():
         hap = {h: i for i, h in enumerate(HAPLOTYPES)}
         geno = (

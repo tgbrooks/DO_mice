@@ -651,7 +651,7 @@ def _(pl):
     return (extract_field,)
 
 
-@app.cell
+@app.cell(hide_code=True)
 def _(HAPLOTYPES, buffering_all2, extract_field, gene_annot, pl):
     # ASE fits with a few divergences are kept: they come from a handful of draws at
     # large sigma_gamma and barely affect beta (see the simulation checks)
@@ -788,6 +788,7 @@ def _(HAPLOTYPES, buffering2, good_genes5, lp, moving_median, np, pl):
         )
         + lp.ggmarginal(sides="tr", layer=lp.geom_density())
         + lp.scale_color_viridis(option="magma")
+        + lp.lims(x=None, y=(-2,3))
     )
     return
 
@@ -801,19 +802,20 @@ def _(buffering2, gene_annot, good_genes5, lp, mo, pl):
         pl.col("sigma_u") < 0.25,
         pl.col("sigma_gamma") < 0.25,
     ).join(gene_annot.select('gene_id', 'gene_name'), 'gene_id')
+    _trans = lambda col: (col / (1-col)).log()
     mo.vstack([
         lp.gggrid([
             *[
                 lp.ggplot(
                     _data1.sort(_col).with_columns(
-                        _p = -pl.col(_col).log10(),
-                        theoretical_p = -((pl.row_index()+0.5) / pl.len()).log10(),
+                        _p = _trans(pl.col(_col)),
+                        theoretical_p = _trans((pl.row_index()+1) / (pl.len()+1)),
                     ),
                     lp.aes(x="theoretical_p", y="_p"),
                 )
                 + lp.geom_point(tooltips=lp.layer_tooltips(["gene_id", 'gene_name']))
                 + lp.geom_abline(intercept=0, slope=1, color='red')
-                + lp.labs(x="-log10(theoretical p)", y=f"-log10({_label} p)")
+                + lp.labs(x="logit(theoretical p)", y=f"logit({_label} p)")
                 + lp.ggtitle(f"Test of buffering factor = 1: {_label}")
                 for _col, _label in [
                     ("buffering_factor_p", "joint chi2"),
@@ -823,14 +825,14 @@ def _(buffering2, gene_annot, good_genes5, lp, mo, pl):
             ],
             lp.ggplot(
                 _data1.sort("deming_p_gof").with_columns(
-                    deming_p_gof = -pl.col('deming_p_gof').log10(),
-                    theoretical_p = -((pl.row_index()+0.5) / pl.len()).log10(),
+                    deming_p_gof = _trans(pl.col('deming_p_gof')),
+                    theoretical_p = _trans((pl.row_index()+0.5) / pl.len()),
                 ),
                 lp.aes(x="theoretical_p", y="deming_p_gof"),
             )
             + lp.geom_point(tooltips=lp.layer_tooltips(["gene_id", 'gene_name']))
             + lp.geom_abline(intercept=0, slope=1, color='red')
-            + lp.labs(x="-log10(theoretical p)", y="-log10(GOF p)")
+            + lp.labs(x="logit(theoretical p)", y="logit(GOF p)")
             + lp.ggtitle("Goodness of fit: one buffering factor for all haplotypes"),
         ], ncol=2) + lp.ggsize(1000, 800),
         mo.md(
@@ -870,6 +872,7 @@ def _(ase_p_threshold, buffering2, good_genes5, pl):
         pl.col("ase_success"),
         pl.col("total_success"),
         pl.col("ase_test_p") < ase_p_threshold.value,
+        pl.col("deming_p_gof") > 1e-5,
     )
     return (buffering_genes,)
 
@@ -887,14 +890,33 @@ def _(buffering_genes, lp, mo, np, pl, scipy):
             fdr_hat=pl.col("n_amplified (z > t)") / pl.col("n_buffered (z < -t)"),
             expected_each_side_if_N01=pl.Series([len(z) * float(scipy.stats.norm.sf(t)) for t in thresholds]),
         )
-        hist = pl.concat([
-            pl.DataFrame({"z": z[z < 0], "side": "z < 0 (buffered side)"}),
-            pl.DataFrame({"z": -z[z > 0], "side": "-z for z > 0 (flipped null)"}),
-        ])
+
+        # Histogram by hand, with the same bin edges for both sides, drawn as rectangles
+        # from 0.5 so that bins with a single gene are visible on the log scale
+        sides = {
+            "z < 0 (buffered side)": z[z < 0],
+            "-z for z > 0 (flipped null)": -z[z > 0],
+        }
+        lo = min(float(v.min()) for v in sides.values() if len(v))
+        edges = np.linspace(lo, 0.0, 61)
+        bars = pl.concat([
+            pl.DataFrame({
+                "xmin": edges[:-1],
+                "xmax": edges[1:],
+                "count": np.histogram(v, bins=edges)[0].astype(float),
+                "side": name,
+            })
+            for name, v in sides.items()
+        ]).filter(pl.col("count") > 0).with_columns(ymin=pl.lit(0.5))
+
         plot = (
-            lp.ggplot(hist, lp.aes("z", fill="side"))
-            + lp.geom_histogram(bins=60, alpha=0.5, position="identity")
-            + lp.scale_y_log10()
+            lp.ggplot(bars)
+            + lp.geom_rect(
+                lp.aes(xmin="xmin", xmax="xmax", ymin="ymin", ymax="count", fill="side"),
+                alpha=0.5,
+                tooltips=lp.layer_tooltips(["side", "count"]),
+            )
+            + lp.scale_y_log10(limits=(0.5, None))
             + lp.labs(x="z (score test of lambda = 1, buffered side)", y="genes",
                       title=f"{len(z)} genes: negative z against the mirrored positive z")
             + lp.ggsize(800, 350)
@@ -969,15 +991,6 @@ def _(
         ])
 
     _()
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    # Paralog compensation
-    See `notebooks/paralogs.py`.
-    """)
     return
 
 
@@ -1138,14 +1151,14 @@ def _(
 
 @app.cell(hide_code=True)
 def _(
+    HAPLOTYPES,
+    HAPLOTYPE_COLORS,
+    OUTLIER_MOUSE_IDS,
     allele_unique,
     config,
     gene_selector,
     genotypes,
-    HAPLOTYPE_COLORS,
-    HAPLOTYPES,
     lp,
-    OUTLIER_MOUSE_IDS,
     pl,
     size_factors,
 ):
