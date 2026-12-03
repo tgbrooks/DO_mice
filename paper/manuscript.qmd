@@ -1,0 +1,115 @@
+---
+title: "Allele-specific expression and buffering in Diversity Outbred mice"
+author:
+  - name: Author One
+    affiliations:
+      - name: Institution
+abstract: |
+  In adipose tissue, {{< var buffering.Adipose.frac_not_buffered >}} of genes with
+  allele-specific expression transmit their cis-acting genetic variation to their total
+  expression largely unbuffered (fewer than {{< var buffering.Adipose.frac_buffered_upper >}}
+  are buffered by more than 10%, 95% upper bound) ...
+---
+
+<!--
+How this document is built (snakemake paper):
+  - Numbers: {{< var KEY >}} reads paper/_variables.yml, written by paper/scripts/*.py
+    (keys: paper/numbers/*.yml after a build).
+  - Figures: paper/figures/{name}.pdf (PDF) / .png (docx), written by
+    paper/scripts/{name}.py; included without extension.
+  - Tables: paper/tables/{name}.md, included with {{< include >}}.
+  Never edit those files by hand: change the scripts and rebuild.
+-->
+
+# Introduction
+
+<!-- TODO -->
+
+# Results
+
+## Most cis-acting variation is not buffered
+
+Of {{< var buffering.Adipose.n_genes_fitted >}} genes fitted in adipose tissue,
+{{< var buffering.Adipose.n_genes >}} had clear allele-specific expression and passed
+quality control. We estimate that {{< var buffering.Adipose.frac_buffered >}}
+({{< var buffering.Adipose.frac_buffered_ci >}}) of them are buffered by more than 10%
+($\lambda \le 0.9$), and {{< var buffering.Adipose.frac_near_unbuffered >}}
+({{< var buffering.Adipose.frac_near_unbuffered_ci >}}) have $0.9 < \lambda \le 1.1$
+(@fig-buffering a, @tbl-buffering). At a false discovery rate of 10%,
+{{< var buffering.Adipose.n_buffered_fdr10 >}} genes are buffered (@fig-buffering b).
+
+![Buffering of cis-acting genetic variation. (a) Distribution of the buffering factor
+$\lambda$ across genes, as the angle $\varphi = \arctan \lambda$ ($0^\circ$: fully
+buffered; $45^\circ$: unbuffered), estimated from each gene's profile likelihood.
+(b) Score statistics of $\lambda = 1$: negative values (buffering) against the mirrored
+positive values (null). Produced by `paper/scripts/buffering.py`.](figures/buffering){#fig-buffering}
+
+::: {#tbl-buffering}
+{{< include tables/buffering.md >}}
+
+Distribution of the buffering factor $\lambda$ across genes with allele-specific
+expression, by tissue (95% bootstrap intervals over genes). Produced by
+`paper/scripts/buffering.py`.
+:::
+
+## Paralogs rarely compensate
+
+In adipose tissue, {{< var paralogs.Adipose.paralog.frac_compensated >}}
+({{< var paralogs.Adipose.paralog.frac_compensated_ci >}}) of
+{{< var paralogs.Adipose.paralog.n_directions >}} informative paralog directions show
+compensation of more than 10% ($\kappa \le -0.1$), against
+{{< var paralogs.Adipose.null.frac_compensated >}} of matched null pairs
+(@fig-paralogs, @tbl-paralogs).
+
+![Distribution of the paralog elasticity $\kappa$ (as the angle
+$\varphi = \arctan \kappa$) for paralog and matched null pairs. Produced by
+`paper/scripts/paralogs.py`.](figures/paralogs){#fig-paralogs}
+
+::: {#tbl-paralogs}
+{{< include tables/paralogs.md >}}
+
+Distribution of $\kappa$ across informative directions, paralog and matched null pairs,
+by tissue. Produced by `paper/scripts/paralogs.py`.
+:::
+
+# Discussion
+
+<!-- TODO -->
+
+# Methods
+
+## Data and alignment
+
+<!-- steps/download.smk, steps/genotypes.smk, steps/prepare_reference.smk, steps/gbrs.smk -->
+
+## Allele-specific expression model
+
+<!-- ase_buffering/ase_model.py, ase_buffering/gene_data.py -->
+
+## Total expression model
+
+<!-- ase_buffering/total_counts_model.py -->
+
+## Buffering
+
+<!-- ase_buffering/covariance_deming_regression.py, ase_buffering/deconvolution.py -->
+
+## Paralog compensation
+
+<!-- ase_buffering/paralog_model.py, util/paralogs.py -->
+
+## Gene quality control
+
+<!-- util/gene_qc.py; thresholds in config.yaml (gene_qc, analysis) -->
+
+# Code availability
+
+All analyses, figures, tables and numbers in this manuscript are produced by the
+Snakemake pipeline at <!-- URL -->: `snakemake paper` runs the analysis and then
+`paper/scripts/` to make each figure, table and quoted number from the pipeline's
+results.
+
+# References {.unnumbered}
+
+::: {#refs}
+:::

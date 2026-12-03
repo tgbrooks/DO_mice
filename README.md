@@ -187,6 +187,24 @@ classes and their counts. Per tissue:
 - `results/{tissue}/paralog_results.parquet` — paralog compensation
   (`notebooks/paralogs.py`).
 
+## Manuscript
+
+`paper/` holds the manuscript (Quarto). The text (`paper/manuscript.qmd`) contains no
+hand-typed results: numbers come from `{{< var ... >}}` (`paper/_variables.yml`),
+figures and tables from files, all written by the scripts in `paper/scripts/` from
+the pipeline's results, with the gene selection of `util/selection.py` and
+`util/gene_qc.py` (thresholds in `config.yaml`: `gene_qc`, `analysis`). Build with
+
+```shell
+uv run snakemake --profile <profile> paper        # PDF (+ .tex) and docx
+uv run snakemake --profile <profile> paper_docx   # docx only
+```
+
+into `paper/_output/`. This needs [Quarto](https://quarto.org) installed, and a LaTeX
+distribution for the PDF (`quarto install tinytex`). To add a figure, write
+`paper/scripts/{name}.py` (figure, table and numbers, as the existing ones) and add it
+to `PAPER_FIGURE_SCRIPTS` in `steps/paper.smk`.
+
 ## Notes and caveats
 
 - The Dryad genotype file, the Zenodo bundle, and GEO/SRA were not reachable from

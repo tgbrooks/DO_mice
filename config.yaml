@@ -9,6 +9,48 @@ max_samples: null
 
 chromosomes: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "X"]
 
+## Gene QC for the buffering analysis (util/gene_qc.py; results/{tissue}/gene_qc.parquet).
+## From the read-level simulation (perfect reads from each founder's transcripts,
+## steps/simulate_reads.smk) and each tissue's allele-unique read counts:
+gene_qc:
+  ## Simulated reads of one haplotype must never count as unique to another, nor as
+  ## incompatible with the diplotype (leaks: gene-level multimapping)
+  ## Simulated total reads may differ between haplotypes by at most this many reads
+  max_total_read_discrepancy: 20
+  ## Ratio between haplotypes' unique-read yields (A of AB vs B of BA) at most this
+  max_unique_reads_ratio: 1.05
+  ## Reads mapping to the gene over reads simulated from it: the smallest over the
+  ## haplotypes must be below this (over-mapping from other genes)
+  max_overmapping_ratio: 1.05
+  ## Real data: at most this many mice may have more than incompatible_read_frac of
+  ## the gene's reads incompatible with their diplotype
+  max_incompatible_mice: 3
+  incompatible_read_frac: 0.05
+
+## Which genes / paralog directions enter the summaries (util/selection.py; the
+## manuscript's numbers and figures)
+analysis:
+  buffering:
+    ## converged: ASE fit with at most this many divergences (a few, from draws at
+    ## large sigma_gamma, barely affect beta), R-hat and bulk/tail ESS of beta below /
+    ## above these; total fit without divergences, R-hat of beta and of the other core
+    ## parameters below these, ESS of beta above min_ess
+    max_ase_divergences: 10
+    max_rhat: 1.01
+    min_ess: 400
+    total_max_rhat_core: 1.05
+    ## genes "with ASE": chi2 test of beta_ASE = 0 below this
+    max_ase_test_p: 1.0e-3
+    ## genes where one buffering factor fits (goodness-of-fit p above this)
+    min_gof_p: 1.0e-5
+  paralogs:
+    ## converged: both fits of the direction with at most this many divergences and
+    ## R-hat of theta (B's fit) and beta_A (A's fit) below max_rhat
+    max_divergences: 10
+    max_rhat: 1.01
+    ## informative: A's own genetic effects clear (chi2 test of beta_A = 0 below this)
+    max_beta_a_p: 1.0e-6
+
 ## Genes, mice and sampling for the models (steps/analyze.smk, steps/paralogs.smk)
 models:
   ## A gene's models leave out mice whose diplotype call for it has confidence at or

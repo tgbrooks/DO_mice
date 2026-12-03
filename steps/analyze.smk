@@ -156,6 +156,22 @@ rule collect_buffering_results:
         data.write_parquet(output.results)
 
 
+rule gene_qc:
+    """ Genes whose allele-specific reads can be trusted (util/gene_qc.py) """
+    input:
+        sim_reads = "processed/simulated_reads/allele_unique_reads.parquet",
+        sim_source_counts = "processed/simulated_reads/source_counts_by_gene.txt",
+        allele_unique = "processed/{tissue_real}/allele_unique_reads.parquet",
+    output:
+        "results/{tissue_real}/gene_qc.parquet"
+    resources:
+        mem_mb = 16_000,
+    shell:
+        "python scripts/gene_qc.py --tissue {wildcards.tissue_real} --sim_reads {input.sim_reads}"
+        " --sim_source_counts {input.sim_source_counts} --allele_unique {input.allele_unique}"
+        " --outfile {output}"
+
+
 rule compute_coverage:
     input:
         R1 = "processed/{tissue}/gbrs/{sample_id}.R1.bam",

@@ -32,6 +32,8 @@ include: "steps/simulate_reads.smk"
 include: "steps/prepare_reference.smk"
 # Paralog compensation analysis
 include: "steps/paralogs.smk"
+# The manuscript (snakemake paper)
+include: "steps/paper.smk"
 
 # These are quick bookkeeping steps, not worth submitting as cluster jobs:
 localrules: genotyped_mice
